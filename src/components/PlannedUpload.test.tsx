@@ -10,6 +10,7 @@ import type { PlannedPost } from "@/lib/types";
 // katmanı taklidi edilir.
 vi.mock("@/lib/validators", () => ({
   MAX_VIDEO_BYTES: 100 * 1024 * 1024,
+  VIDEO_ACCEPT: "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov",
   getMediaSizeAdvisory: vi.fn(() => null),
   safeRevokeObjectUrl: vi.fn(),
   createVideoPoster: vi.fn(async (url: string) => ({ url: `${url}-poster`, width: 1080, height: 1920 })),
@@ -124,7 +125,7 @@ describe("PlannedUpload — Reel tek dosya akışı", () => {
 
   it("reel video input'u tekli (multiple === false)", () => {
     renderReel(vi.fn());
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     expect(videoInput.multiple).toBe(false);
   });
 
@@ -140,7 +141,7 @@ describe("PlannedUpload — Reel tek dosya akışı", () => {
     renderReel(vi.fn());
     const addButton = screen.getByRole("button", { name: "Reel ekle" }) as HTMLButtonElement;
     expect(addButton.disabled).toBe(true);
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     await act(async () => {
       fireEvent.change(videoInput, { target: { files: [new File(["x"], "reel.mp4", { type: "video/mp4" })] } });
     });
@@ -154,7 +155,7 @@ describe("PlannedUpload — Reel tek dosya akışı", () => {
       (input) => input.accept.includes("image/") && !input.multiple,
     )!;
     const videoInput = [...fileInputs()].find(
-      (input) => input.accept === "video/mp4,video/webm",
+      (input) => input.accept.includes("video/mp4"),
     )!;
     await act(async () => {
       fireEvent.change(coverInput, { target: { files: [imageFile("kapak.png")] } });
@@ -175,7 +176,7 @@ describe("PlannedUpload — Reel tek dosya akışı", () => {
   it("kapaksız reel: grid görseli videodan üretilen ayrı kare olur, kapak tanımsız kalır", async () => {
     const onUpload = vi.fn();
     renderReel(onUpload);
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     await act(async () => {
       fireEvent.change(videoInput, { target: { files: [new File(["x"], "reel.mp4", { type: "video/mp4" })] } });
     });

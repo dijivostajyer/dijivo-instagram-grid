@@ -10,6 +10,7 @@ import type { ExistingPost } from "@/lib/types";
 // katmanı taklidi edilir (tür/ boyut kontrolü bileşenin
 // iş akışını değiştirmez).
 vi.mock("@/lib/validators", () => ({
+  VIDEO_ACCEPT: "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov",
   MAX_VIDEO_BYTES: 100 * 1024 * 1024,
   getMediaSizeAdvisory: vi.fn(() => null),
   safeRevokeObjectUrl: vi.fn(),
@@ -127,7 +128,7 @@ describe("ExistingPostList — Reel tek dosya akışı", () => {
 
   it("reel video input'u tekli (multiple === false)", () => {
     renderReel(vi.fn());
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     expect(videoInput).toBeDefined();
     expect(videoInput.multiple).toBe(false);
   });
@@ -150,7 +151,7 @@ describe("ExistingPostList — Reel tek dosya akışı", () => {
   it("kapaksız reel: grid görseli videodan üretilen ayrı kare olur, kapak tanımsız kalır", async () => {
     const onUpload = vi.fn();
     renderReel(onUpload);
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     await act(async () => {
       fireEvent.change(videoInput, { target: { files: [new File(["x"], "reel.mp4", { type: "video/mp4" })] } });
     });
@@ -170,7 +171,7 @@ describe("ExistingPostList — Reel tek dosya akışı", () => {
     const coverInput = [...fileInputs()].find(
       (input) => input.accept.includes("image/") && !input.multiple,
     )!;
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     await act(async () => {
       fireEvent.change(coverInput, { target: { files: [imageFile("kapak.png")] } });
       fireEvent.change(videoInput, { target: { files: [new File(["x"], "reel.mp4", { type: "video/mp4" })] } });

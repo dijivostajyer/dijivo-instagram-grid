@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "@/lib/server-supabase-target";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
@@ -8,8 +9,8 @@ import { BrightDataInstagramProvider, InstagramProviderError } from "@/lib/insta
 const MAX_JOB_POLLS = 30;
 
 function serverClient() {
-  const url = process.env.SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl()?.trim();
+  const secret = guardedSupabaseSecret()?.trim();
   if (!url || !secret) return null;
   return createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
 }

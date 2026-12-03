@@ -1,5 +1,11 @@
+import { randomUUID } from "node:crypto";
+
 import { createClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
+
+import { AUTH_DEADLINE_MS, RPC_DEADLINE_MS, runClaimBootstrap, type BootstrapDeps, type BootstrapOutcome, type CreateUserResult, type LookupResult } from "@/lib/bootstrap-claim";
+import { BOOTSTRAP_CODES } from "@/lib/bootstrap-codes";
+import { bootstrapTargetGuardReason } from "@/lib/bootstrap-target-guard";
 
 function adminClient() {
   const url = process.env.SUPABASE_URL?.trim();
@@ -20,35 +26,8 @@ async function hasExistingUser(client: NonNullable<ReturnType<typeof adminClient
  * NEXT_PUBLIC_SUPABASE_URL ayni host'a isaret etmiyorsa istek 503 ile durdurulur (fail-closed).
  * Yanitlarda ve loglarda yalnizca neden kodu yer alir; anahtar/URL degeri yazilmaz.
  */
-const PROJECT_REF_PATTERN = /^[a-z0-9]{20}$/;
-
-function projectHost(value: string | undefined): string | null {
-  const raw = value?.trim();
-  if (!raw) return null;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
-  if (url.pathname !== "/" || url.search || url.hash) return null;
-  return url.hostname;
-}
-
 function targetGuard(): NextResponse | null {
-  const reason = (() => {
-    const ref = process.env.EXPECTED_SUPABASE_PROJECT_REF?.trim();
-    if (!ref) return "expected_ref_missing";
-    if (!PROJECT_REF_PATTERN.test(ref)) return "expected_ref_invalid";
-    const serverHost = projectHost(process.env.SUPABASE_URL);
-    if (!serverHost) return "server_url_invalid";
-    if (serverHost !== `${ref}.supabase.co`) return "server_url_ref_mismatch";
-    const publicHost = projectHost(process.env.NEXT_PUBLIC_SUPABASE_URL);
-    if (!publicHost) return "public_url_invalid";
-    if (publicHost !== serverHost) return "public_url_mismatch";
-    return null;
-  })();
+  const reason = bootstrapTargetGuardReason();
   if (!reason) return null;
   console.error(`[auth/bootstrap] Hedef proje korumasi istegi durdurdu: ${reason}`);
   return NextResponse.json({ error: "Bootstrap hedef proje korumasi nedeniyle devre disi." }, { status: 503 });
@@ -135,6 +114,103 @@ const SUPPORT = "Lütfen sistem yöneticisine başvurun.";
 /** createUser hatasında istemciye dönen sabit, sağlayıcıdan bağımsız mesaj. */
 const CREATE_USER_FAILED_MESSAGE = "Hesap oluşturulamadı. E-posta ve şifrenizi kontrol edip tekrar deneyin.";
 
+/**
+ * Sunucu tarafı çağrı süre sınırları (değerler @/lib/bootstrap-claim'de: Next.js route dosyaları yalnız HTTP yöntemi ve
+ * yapılandırma export edebilir, başka export derlemeyi KIRAR). Süre dolunca çağrı "belirsiz" sayılır (claim akışı bunu güvenle ele alır:
+ * claim bırakılmaz, kullanıcı silinmez, aynı kimlik yeniden kullanılır). Süren çağrı iptal EDİLEMEZ ve sonradan
+ * tamamlanabilir; tasarım buna dayanıklıdır (B2 belgesi bölüm 7).
+ */
+
+class DeadlineError extends Error {
+  constructor() {
+    super("deadline");
+    this.name = "DeadlineError";
+  }
+}
+
+function withDeadline<T>(work: PromiseLike<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new DeadlineError()), ms);
+    Promise.resolve(work).then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error: unknown) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
+/** Claim akışı için gerçek bağımlılıklar (yalnız sunucuda; sağlayıcı ayrıntısı dışarı sızmaz). */
+function claimDeps(client: AdminClient): BootstrapDeps {
+  return {
+    rpc: async (name, args) => {
+      const result = await withDeadline(client.rpc(name, args), RPC_DEADLINE_MS);
+      return { data: result.data, error: result.error ? { code: result.error.code, message: result.error.message } : null };
+    },
+    hasAnyUser: () => withDeadline(hasExistingUser(client), AUTH_DEADLINE_MS),
+    getUserById: async (id): Promise<LookupResult> => {
+      const { data, error } = await withDeadline(client.auth.admin.getUserById(id), AUTH_DEADLINE_MS);
+      if (data?.user) return { status: "found", user: { id: data.user.id, email: data.user.email } };
+      const failure = (error ?? {}) as { status?: number; code?: string };
+      if (error && failure.status !== 404 && failure.code !== "user_not_found") return { status: "error" };
+      return { status: "not_found" };
+    },
+    createUser: async ({ id, email, password }): Promise<CreateUserResult> => {
+      const { data, error } = await withDeadline(client.auth.admin.createUser({ id, email, password, email_confirm: true }), AUTH_DEADLINE_MS);
+      if (!error && data?.user) {
+        if (data.user.id === id) return { ok: true, userId: id };
+        // Sağlayıcı istenen kimliği yok saydı: bu çağrıyla KESİN oluşan (ve claim'e bağlı olmayan) kullanıcı silinir;
+        // aksi halde yetim hesap sonraki kurulumları kilitlerdi.
+        await deleteCreatedUser(client, data.user.id);
+        return { ok: false, kind: "id_mismatch" };
+      }
+      const failure = (error ?? {}) as { code?: string; status?: number };
+      if (failure.code === "email_exists" || failure.code === "user_already_exists") return { ok: false, kind: "email_exists" };
+      if (failure.status === 400 || failure.status === 422) return { ok: false, kind: "invalid" };
+      return { ok: false, kind: "uncertain" };
+    },
+    deleteUser: (id) => deleteCreatedUser(client, id),
+    readOwnerId: async () => {
+      try {
+        const { data, error } = await client.from("workspace_bootstrap").select("owner_id").eq("id", true).maybeSingle();
+        if (error) return "error";
+        return typeof data?.owner_id === "string" ? data.owner_id : null;
+      } catch {
+        return "error";
+      }
+    },
+    newId: () => randomUUID(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    log: (event, fields) => console.error(`[auth/bootstrap] ${event}`, fields ?? {}),
+  };
+}
+
+/** Claim akışı sonucunu güvenli, sabit Türkçe iletilere eşler (sağlayıcı iletisi/kimlik/e-posta içermez). */
+function claimResponse(outcome: Exclude<BootstrapOutcome, { kind: "legacy" }>): NextResponse {
+  const json = (body: Record<string, unknown>, status: number, retryAfter?: number) =>
+    NextResponse.json(body, { status, headers: retryAfter ? { "Retry-After": String(retryAfter) } : undefined });
+  switch (outcome.kind) {
+    case "created":
+      return json({ ok: true }, 201);
+    case "owner_exists":
+      return json({ error: "İlk hesap zaten oluşturuldu.", code: BOOTSTRAP_CODES.OWNER_EXISTS }, 409);
+    case "in_progress":
+      return json({ error: `İlk hesap kurulumu başka bir istek tarafından yürütülüyor. Lütfen ${outcome.retryAfterSeconds} saniye sonra tekrar deneyin.`, code: BOOTSTRAP_CODES.IN_PROGRESS, retryAfterSeconds: outcome.retryAfterSeconds }, 409, outcome.retryAfterSeconds);
+    case "conflict":
+      return json({ error: "İlk hesap kurulumu başka bir işlemle çakıştı. Lütfen durumu kontrol edip tekrar deneyin.", code: BOOTSTRAP_CODES.CONFLICT }, 409);
+    case "invalid_credentials":
+      return json({ error: CREATE_USER_FAILED_MESSAGE, code: BOOTSTRAP_CODES.CREATE_FAILED }, 400);
+    case "uncertain":
+      return json({ error: `Kurulumun sonucu şu an doğrulanamadı. Lütfen ${outcome.retryAfterSeconds} saniye sonra aynı bilgilerle tekrar deneyin; sorun sürerse ${SUPPORT.toLowerCase()}`, code: BOOTSTRAP_CODES.UNCERTAIN, retryAfterSeconds: outcome.retryAfterSeconds }, 503, outcome.retryAfterSeconds);
+    case "owner_pending":
+      return json({ error: `Hesap oluşturuldu ancak çalışma alanı sahipliği henüz kaydedilemedi. Birkaç dakika sonra aynı bilgilerle tekrar deneyin. ${SUPPORT}`, code: BOOTSTRAP_CODES.OWNER_PENDING }, 500);
+    case "lock_stuck":
+      return json({ error: `İlk hesap oluşturulamadı ve kurulum kilidi temizlenemedi. ${SUPPORT}`, code: BOOTSTRAP_CODES.LOCK_STUCK }, 500);
+    case "unavailable":
+      return json({ error: "İlk hesap kurulumu şu an kullanılamıyor. Lütfen biraz sonra tekrar deneyin.", code: BOOTSTRAP_CODES.UNAVAILABLE }, 503);
+    default:
+      return json({ error: "İlk hesap oluşturulamadı." }, 500);
+  }
+}
+
 export async function POST(request: NextRequest) {
   const blocked = targetGuard();
   if (blocked) return blocked;
@@ -144,6 +220,15 @@ export async function POST(request: NextRequest) {
   const email = typeof body?.email === "string" ? body.email.trim() : "";
   const password = typeof body?.password === "string" ? body.password : "";
   if (!email || password.length < 6) return NextResponse.json({ error: "Geçerli e-posta ve en az 6 karakter şifre gerekli." }, { status: 400 });
+
+  // B2 claim RPC'leri varsa (tek atomik claim + kurtarma) onlarla; yoksa (B2 uygulanmamış) eski doğrudan-tablo akışı.
+  try {
+    const outcome = await runClaimBootstrap(claimDeps(client), { email, password });
+    if (outcome.kind !== "legacy") return claimResponse(outcome);
+  } catch (error) {
+    console.error("[auth/bootstrap] Claim akışı beklenmeyen hata.", { errorName: errorName(error) });
+    return NextResponse.json({ error: "İlk hesap oluşturulamadı." }, { status: 500 });
+  }
 
   try {
     if (await hasExistingUser(client)) return NextResponse.json({ error: "İlk hesap zaten oluşturuldu." }, { status: 409 });
@@ -158,7 +243,7 @@ export async function POST(request: NextRequest) {
       const failure = (error ?? {}) as { code?: string; status?: number };
       console.error("[auth/bootstrap] Kullanıcı oluşturulamadı.", { errorCode: failure.code, status: failure.status });
       if ((await releaseLock(client)) === "error") {
-        return NextResponse.json({ error: `İlk hesap oluşturulamadı ve kurulum kilidi temizlenemedi. ${SUPPORT}`, code: "BOOTSTRAP_LOCK_STUCK" }, { status: 500 });
+        return NextResponse.json({ error: `İlk hesap oluşturulamadı ve kurulum kilidi temizlenemedi. ${SUPPORT}`, code: BOOTSTRAP_CODES.LOCK_STUCK }, { status: 500 });
       }
       return NextResponse.json({ error: CREATE_USER_FAILED_MESSAGE }, { status: 400 });
     }
@@ -183,7 +268,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "İlk hesap kurulumu başka bir işlemle çakıştı. Lütfen durumu kontrol edip tekrar deneyin.", code: "BOOTSTRAP_CONFLICT_ROLLED_BACK" }, { status: 500 });
     }
     if ((await releaseLock(client)) === "error") {
-      return NextResponse.json({ error: `İlk hesap kurulumu tamamlanamadı ve kurulum kilidi temizlenemedi. ${SUPPORT}`, code: "BOOTSTRAP_LOCK_STUCK" }, { status: 500 });
+      return NextResponse.json({ error: `İlk hesap kurulumu tamamlanamadı ve kurulum kilidi temizlenemedi. ${SUPPORT}`, code: BOOTSTRAP_CODES.LOCK_STUCK }, { status: 500 });
     }
     return NextResponse.json({ error: "İlk hesap kurulumu tamamlanamadı. Lütfen tekrar deneyin.", code: "BOOTSTRAP_ROLLED_BACK" }, { status: 500 });
   } catch (error) {

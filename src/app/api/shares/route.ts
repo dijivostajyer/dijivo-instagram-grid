@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "@/lib/server-supabase-target";
 import { NextResponse } from "next/server";
 
 import {
@@ -7,14 +8,15 @@ import {
   MAX_SHARE_REQUEST_BYTES,
 } from "@/lib/share";
 import { getShareStore } from "@/lib/share-store";
+import { safeErrorMessage } from "@/lib/log-redaction";
 import { createClient } from "@supabase/supabase-js";
 
 type AuthenticationResult = { ok: true; userId: string } | { ok: false; reason: string };
 
 async function authenticate(request: Request): Promise<AuthenticationResult> {
   const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  const url = process.env.SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl()?.trim();
+  const secret = guardedSupabaseSecret()?.trim();
   if (!token) return { ok: false, reason: "Authorization bearer token yok." };
   if (!url || !secret) return { ok: false, reason: "Server Supabase yapılandırması eksik." };
   const client = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -47,21 +49,21 @@ async function verifyShareContext(
 ): Promise<import("@/lib/share").ShareSnapshotInput> {
   const { context, ...rest } = input;
   if (!context?.brandId) return rest;
-  const url = process.env.SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl()?.trim();
+  const secret = guardedSupabaseSecret()?.trim();
   if (!url || !secret) return rest;
   const client = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data: brand, error: brandError } = await client
     .from("workspace_brands").select("id").eq("id", context.brandId).eq("user_id", userId).maybeSingle();
   if (brandError || !brand) {
-    console.warn("[share] context markası doğrulanamadı; ilişki düşüldü", { brandError: brandError?.message });
+    console.warn("[share] context markası doğrulanamadı; ilişki düşüldü", { brandError: brandError ? safeErrorMessage(brandError) : undefined });
     return rest;
   }
   if (!context.projectId) return { ...rest, context: { brandId: context.brandId } };
   const { data: project, error: projectError } = await client
     .from("workspace_projects").select("id").eq("id", context.projectId).eq("brand_id", context.brandId).eq("user_id", userId).maybeSingle();
   if (projectError || !project) {
-    console.warn("[share] context planı doğrulanamadı; yalnız marka ilişkisi tutuldu", { projectError: projectError?.message });
+    console.warn("[share] context planı doğrulanamadı; yalnız marka ilişkisi tutuldu", { projectError: projectError ? safeErrorMessage(projectError) : undefined });
     return { ...rest, context: { brandId: context.brandId } };
   }
   return { ...rest, context: { brandId: context.brandId, projectId: context.projectId } };
@@ -107,8 +109,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     console.info("[share] Snapshot oluşturuldu", { requestId, cells: input.cells.length });
     return NextResponse.json({ token: snapshot.token, requestId }, { status: 201 });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : "bilinmeyen hata";
-    console.error("[share] Snapshot oluşturulamadı", { requestId, detail });
+    console.error("[share] Snapshot oluşturulamadı", { requestId, detail: safeErrorMessage(error) });
     const message = error instanceof Error ? error.message : "";
     // Kullanıcının düzeltebileceği hatalar açıkça iletilir; iç hatalar genel mesajda kalır.
     if (/^(Paylaşım (görseli|videosu) geçersiz|Reel için kapak görseli gerekli)/.test(message)) {

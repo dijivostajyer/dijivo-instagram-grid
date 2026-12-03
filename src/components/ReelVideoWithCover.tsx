@@ -65,7 +65,8 @@ export default function ReelVideoWithCover({
           controls
           playsInline
           preload="metadata"
-          className="block max-h-[80vh] w-full aspect-[9/16] object-contain"
+          // max-w: yükseklik 80vh ile sınırlanınca kutu 9:16'dan sapmasın (genişlik de 9:16'ya göre kısılır).
+          className="block max-h-[80vh] w-full max-w-[calc(80vh*9/16)] aspect-[9/16] object-contain"
           aria-label={videoAriaLabel}
           onError={onVideoError}
         />

@@ -64,6 +64,7 @@ import {
   replaceStoryMedia,
 } from "../lib/story-ops";
 import { withBasePath } from "../lib/base-path";
+import { onMediaUploadRetryRequested } from "../lib/media-upload-state";
 import {
   changedEntities,
   computeRemovedIds,
@@ -311,6 +312,8 @@ export function usePersistedGrid(): PersistedGrid {
   const [state, setState] = useState<PersistedAppState>(getDefaultAppState);
   const [ready, setReady] = useState(false);
   const [uploadTick, setUploadTick] = useState(0);
+  // Yükleme panelindeki "Tekrar dene": hatalı/iptal edilen medya için kayıt döngüsünü yeniden tetikler.
+  useEffect(() => onMediaUploadRetryRequested(() => setUploadTick((tick) => tick + 1)), []);
   const [syncError, setSyncError] = useState<string | null>(null);
   // Her "bekleyen bulut yazımı kalmadı" anında artar (bkz. persist efektinin finally'si).
   const [syncSettledTick, setSyncSettledTick] = useState(0);

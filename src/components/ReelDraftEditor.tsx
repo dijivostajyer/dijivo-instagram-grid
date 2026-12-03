@@ -7,6 +7,7 @@ import {
   getMediaSizeAdvisory,
   loadCoverFile,
   loadVideoFile,
+  VIDEO_ACCEPT,
   safeRevokeObjectUrl,
 } from "@/lib/validators";
 
@@ -206,7 +207,7 @@ export default function ReelDraftEditor({
         <p className="mt-2 text-xs text-neutral-500">Kapak yüklemezseniz grid görseli videonun ilk karesinden otomatik oluşturulur.</p>
       ) : null}
       <input ref={coverInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => void chooseCover(e.target.files?.[0])} />
-      <input ref={videoInputRef} type="file" accept="video/mp4,video/webm" className="hidden" onChange={(e) => void chooseVideo(e.target.files?.[0])} />
+      <input ref={videoInputRef} type="file" accept={VIDEO_ACCEPT} className="hidden" onChange={(e) => void chooseVideo(e.target.files?.[0])} />
       {notice ? (
         <p role="status" className="mt-2 text-xs text-amber-700">
           {notice}

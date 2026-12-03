@@ -23,6 +23,15 @@ function setup(coverUrl?: string) {
 }
 
 describe("ReelVideoWithCover", () => {
+
+  it("video çerçevesi 9:16 kalır: yükseklik 80vh ile sınırlanınca genişlik de 9:16'ya göre kısılır", () => {
+    setup();
+    const video = screen.getByLabelText("Reel videosu");
+    expect(video.className).toContain("aspect-[9/16]");
+    expect(video.className).toContain("max-w-[calc(80vh*9/16)]");
+    expect(video.className).toContain("object-contain");
+  });
+
   it("kapak yoksa sekme çubuğu çıkmaz, yalnız video gösterilir", () => {
     setup();
     expect(screen.queryByRole("tablist")).toBeNull();

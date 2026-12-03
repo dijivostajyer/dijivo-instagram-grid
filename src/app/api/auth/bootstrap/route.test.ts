@@ -46,6 +46,9 @@ vi.mock("@supabase/supabase-js", () => ({
           },
         },
       },
+      // Bu dosya ESKİ (B2 öncesi) doğrudan-tablo akışını sınar: claim RPC'leri veritabanında yok gibi davranır.
+      // Claim akışı: route.claim.test.ts ve src/lib/bootstrap-claim.test.ts.
+      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function public.workspace_bootstrap_claim_acquire(p_ttl_seconds) in the schema cache" } }),
       from: (table: string) => ({
         insert: async () => {
           state.calls.push(`insert:${table}`);

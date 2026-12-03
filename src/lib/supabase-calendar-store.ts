@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "./server-supabase-target";
 import { createClient } from "@supabase/supabase-js";
 
 import {
@@ -28,8 +29,8 @@ export interface SupabaseCalendarConfig {
 export function getSupabaseCalendarConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): SupabaseCalendarConfig | null {
-  const url = env.SUPABASE_URL?.trim();
-  const secretKey = env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl(env)?.trim();
+  const secretKey = guardedSupabaseSecret(env)?.trim();
   if (!url || !secretKey) return null;
   return { url, secretKey };
 }

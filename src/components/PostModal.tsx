@@ -22,8 +22,10 @@ import {
 } from "@/hooks/use-persisted-grid";
 import { useInstagramPreviewTheme } from "@/lib/ig-preview-theme";
 import { getReelCoverUrl, isInstagramPostUrl, isPlayableVideoUrl } from "@/lib/reel-media";
+import { httpUrlOrUndefined } from "@/lib/safe-url";
 import {
   MAX_VIDEO_BYTES,
+  VIDEO_ACCEPT,
   getMediaSizeAdvisory,
   loadCoverFile,
   loadImageFile,
@@ -31,7 +33,7 @@ import {
 } from "@/lib/validators";
 
 /** Reel video desteği metni (doğrulama limitiyle aynı kaynak). */
-const REEL_HINT = `MP4 veya WebM · Maksimum ${Math.round(MAX_VIDEO_BYTES / (1024 * 1024))} MB`;
+const REEL_HINT = `MP4, MOV veya WebM · Maksimum ${Math.round(MAX_VIDEO_BYTES / (1024 * 1024))} MB`;
 import type { GridProject } from "@/lib/storage";
 import type {
   Brand,
@@ -109,7 +111,8 @@ export default function PostModal({
   // §7: Reel durumu — video varsa modal video önizlemesi açar.
   const [videoFailed, setVideoFailed] = useState(false);
   const isReel = !videoFailed && post.mediaType === "video" && isPlayableVideoUrl(post.videoUrl);
-  const externalUrl = post.externalUrl ?? (isInstagramPostUrl(post.videoUrl) ? post.videoUrl : undefined);
+  // `<a href>` yalnız http(s) bağlantı alır (javascript:/data: vb. çizilmez).
+  const externalUrl = httpUrlOrUndefined(post.externalUrl ?? (isInstagramPostUrl(post.videoUrl) ? post.videoUrl : undefined));
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
@@ -456,7 +459,7 @@ export default function PostModal({
                       <input
                         ref={videoInputRef}
                         type="file"
-                        accept="video/mp4,video/webm"
+                        accept={VIDEO_ACCEPT}
                         className="hidden"
                         onChange={(event: ChangeEvent<HTMLInputElement>) =>
                           void handleVideoChange(event.target.files)

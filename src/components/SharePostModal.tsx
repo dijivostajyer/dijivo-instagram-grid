@@ -15,6 +15,7 @@ import {
 
 import { useInstagramPreviewTheme } from "@/lib/ig-preview-theme";
 import { getReelCoverUrl, isInstagramPostUrl, isPlayableVideoUrl } from "@/lib/reel-media";
+import { httpUrlOrUndefined } from "@/lib/safe-url";
 import type { Brand, ExistingPost, PlannedPost } from "@/lib/types";
 
 /**
@@ -50,7 +51,8 @@ export default function SharePostModal({
   // görsel gönderi gibi açılır (§4/§5 güvenli fallback).
   const [videoFailed, setVideoFailed] = useState(false);
   const isReel = !videoFailed && post.mediaType === "video" && isPlayableVideoUrl(post.videoUrl);
-  const externalUrl = post.externalUrl ?? (isInstagramPostUrl(post.videoUrl) ? post.videoUrl : undefined);
+  // `<a href>` yalnız http(s) bağlantı alır (javascript:/data: vb. çizilmez).
+  const externalUrl = httpUrlOrUndefined(post.externalUrl ?? (isInstagramPostUrl(post.videoUrl) ? post.videoUrl : undefined));
   const title = post.alt ?? post.id;
   const caption = post.caption ?? "";
 

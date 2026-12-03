@@ -48,7 +48,7 @@ function SortableGridCell({
           setNodeRef(node);
           setActivatorNodeRef(node);
         },
-        // Yalnız öteleme: rectSortingStrategy'nin ölçeği Post ve Reel 3:4
+        // Yalnız öteleme: rectSortingStrategy'nin ölçeği Post ve Reel 4:5
         // oranını bozardı.
         style: { transform: CSS.Translate.toString(transform), transition },
         attributes,

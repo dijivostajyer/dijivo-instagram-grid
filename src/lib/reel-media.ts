@@ -8,6 +8,8 @@ export function isInstagramPostUrl(value: string | undefined): boolean {
   try {
     const url = new URL(value);
     return (
+      // Yalnız http(s): `javascript://instagram.com/p/...` gibi şemalar (ana makine adı eşleşse bile) kabul edilmez.
+      (url.protocol === "https:" || url.protocol === "http:") &&
       /(^|\.)instagram\.com$/i.test(url.hostname) &&
       /^(?:\/(?:p|reel|tv)\/)/i.test(url.pathname)
     );

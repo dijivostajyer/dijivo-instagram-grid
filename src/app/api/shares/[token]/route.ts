@@ -1,4 +1,6 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "@/lib/server-supabase-target";
 import { NextResponse } from "next/server";
+import { safeErrorMessage } from "@/lib/log-redaction";
 import { createClient } from "@supabase/supabase-js";
 
 import { authenticateRequest } from "@/lib/server-auth";
@@ -12,8 +14,8 @@ const NOT_FOUND = { error: "Paylaşım bağlantısı bulunamadı." };
  * Bağlamı olmayan/markası silinmiş eski kayıtlar yalnız çalışma alanı sahibine (workspace_bootstrap.owner_id) açıktır.
  */
 async function userMayRevoke(userId: string, brandId: string | undefined): Promise<boolean | "error"> {
-  const url = process.env.SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl()?.trim();
+  const secret = guardedSupabaseSecret()?.trim();
   if (!url || !secret) return "error";
   const client = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
   if (brandId) {
@@ -49,8 +51,7 @@ export async function DELETE(
   } catch (error) {
     const step = "revoke_snapshot";
     const errorName = error instanceof Error ? error.name : "UnknownError";
-    const errorMessage = error instanceof Error ? error.message : "Bilinmeyen hata";
-    console.error("[share-api]", { step, errorName, error: errorMessage });
+    console.error("[share-api]", { step, errorName, error: safeErrorMessage(error, "Bilinmeyen hata") });
     return NextResponse.json({ error: "Paylaşım bağlantısı kaldırılamadı." }, { status: 500 });
   }
 }

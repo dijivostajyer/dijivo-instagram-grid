@@ -7,7 +7,7 @@ import { MAX_VIDEO_BYTES, getMediaSizeAdvisory, loadImageFile } from "@/lib/vali
 import type { PostType } from "@/lib/types";
 
 /** Reel video desteği metni (doğrulama limitiyle aynı kaynak, §3). */
-const REEL_HINT = `MP4 veya WebM · Önerilen 1080 × 1920 px (9:16) · Maksimum ${Math.round(MAX_VIDEO_BYTES / (1024 * 1024))} MB · Tek video`;
+const REEL_HINT = `MP4, MOV veya WebM · Önerilen 1080 × 1920 px (9:16) · Maksimum ${Math.round(MAX_VIDEO_BYTES / (1024 * 1024))} MB · Tek video`;
 
 /**
  * Planlanan gönderi yükleme formu (hata mesajlarıyla).

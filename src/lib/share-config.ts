@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "./server-supabase-target";
 export interface ShareStorageConfig {
   url: string;
   secretKey: string;
@@ -10,8 +11,8 @@ export interface ShareStorageConfig {
 }
 
 export function getShareStorageConfig(env: NodeJS.ProcessEnv = process.env): ShareStorageConfig {
-  const url = env.SUPABASE_URL;
-  const secretKey = env.SUPABASE_SECRET_KEY;
+  const url = guardedSupabaseUrl(env);
+  const secretKey = guardedSupabaseSecret(env);
   if (!url || !secretKey) {
     throw new Error("Supabase paylaşım storage yapılandırması eksik.");
   }

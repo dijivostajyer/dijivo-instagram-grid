@@ -1,3 +1,4 @@
+import { CONFIGURED_MAX_VIDEO_BYTES } from "./media-upload-policy";
 /**
  * Görsel dosyası doğrulama kuralları (MVP).
  * Tüm mesajlar son kullanıcıya gösterilecek Türkçe mesajlardır.
@@ -43,12 +44,20 @@ export function validateImageFile(file: File): ImageValidationResult {
  * Reel video doğrulama (Phase 2, §5).
  * Minimum güvenli format: MP4 / WebM.
  */
-export const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
-/** İnternette en yaygın, tarayıcı destekli video konteynerleri. */
+/**
+ * Video üst sınırı (varsayılan 50 MB: Supabase ücretsiz plan genel dosya limiti). Sınırı aşan dosya YÜKLEME
+ * BAŞLAMADAN reddedilir. Plan yükseltilirse derleme zamanında NEXT_PUBLIC_MAX_VIDEO_MB (en çok 100) verilir.
+ */
+export const MAX_VIDEO_BYTES = CONFIGURED_MAX_VIDEO_BYTES;
+const MAX_VIDEO_MB_LABEL = Math.round(MAX_VIDEO_BYTES / (1024 * 1024));
+/** İnternette en yaygın, tarayıcı destekli video konteynerleri (MOV: H.264 içerik mp4 olarak saklanır). */
 export const SUPPORTED_VIDEO_TYPES = [
   "video/mp4",
   "video/webm",
+  "video/quicktime",
 ] as const;
+/** Dosya seçici `accept` değeri (MIME + uzantı; bazı sistemler .mov için MIME bildirmez). */
+export const VIDEO_ACCEPT = "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov";
 
 /** Reel kapak görseli için kabul edilen türler (JPG/PNG/WebP). */
 export const SUPPORTED_COVER_TYPES = SUPPORTED_IMAGE_TYPES;
@@ -68,6 +77,13 @@ export function looksLikeMp4(bytes: Uint8Array): boolean {
   );
 }
 
+/** Eski stil QuickTime: ilk atom `moov`, `mdat`, `wide`, `free` veya `skip`. */
+export function looksLikeQuickTimeAtom(bytes: Uint8Array): boolean {
+  if (bytes.length < 8) return false;
+  const type = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+  return ["moov", "mdat", "wide", "free", "skip"].includes(type);
+}
+
 /** WebM: EBML başlık baytları 1A 45 DF A3. */
 export function looksLikeWebm(bytes: Uint8Array): boolean {
   return (
@@ -84,19 +100,13 @@ export function looksLikeWebm(bytes: Uint8Array): boolean {
  * ve boyut sınırı. Dosya içeriği hiçbir şekilde değiştirilmez.
  */
 export function validateVideoFile(file: File): VideoValidationResult {
-  if (!SUPPORTED_VIDEO_TYPES.includes(file.type as never)) {
-    // iPhone/QuickTime (.mov) sık karşılaşılan bir durum: dönüştürme yönlendirmesi.
-    if (file.type === "video/quicktime" || /\.mov$/i.test(file.name ?? "")) {
-      return {
-        ok: false,
-        error:
-          "MOV biçimi desteklenmiyor. Lütfen videoyu MP4 (H.264) biçimine dönüştürüp yeniden yükleyin.",
-      };
-    }
+  // Bazı sistemler .mov için MIME bildirmez (boş type): uzantı + içerik kontrolü (verifyVideoBytes) devreye girer.
+  const isMovByName = /\.mov$/i.test(file.name ?? "") && (file.type === "" || file.type === "video/quicktime");
+  if (!SUPPORTED_VIDEO_TYPES.includes(file.type as never) && !isMovByName) {
     return {
       ok: false,
       error:
-        "Desteklenmeyen dosya türü. Lütfen MP4 veya WebM biçiminde bir video yükleyin.",
+        "Desteklenmeyen dosya türü. Lütfen MP4, MOV veya WebM biçiminde bir video yükleyin.",
     };
   }
   if (file.size === 0) {
@@ -109,7 +119,7 @@ export function validateVideoFile(file: File): VideoValidationResult {
     return {
       ok: false,
       error:
-        "Dosya çok büyük. En fazla 100 MB boyutında bir video yükleyebilirsiniz.",
+        `Dosya çok büyük. En fazla ${MAX_VIDEO_MB_LABEL} MB boyutında bir video yükleyebilirsiniz.`,
     };
   }
   return { ok: true };
@@ -130,6 +140,8 @@ export async function verifyVideoBytes(
   const webm = looksLikeWebm(bytes);
   if (blob.type === "video/mp4") return mp4;
   if (blob.type === "video/webm") return webm;
+  // MOV (QuickTime): ftyp'li dosyalar mp4 ile aynı; eski stil MOV'lar moov/mdat/wide/free/skip atomuyla başlar.
+  if (blob.type === "video/quicktime" || blob.type === "") return mp4 || looksLikeQuickTimeAtom(bytes);
   return mp4 || webm;
 }
 
@@ -146,7 +158,7 @@ export async function loadVideoFile(file: File): Promise<{ url: string; width?: 
     const valid = await verifyVideoBytes(file);
     if (!valid) {
       throw new Error(
-        "Video dosyası bozuk veya desteklenmiyor. Lütfen geçerli bir MP4/WebM dosyası deneyin.",
+        "Video dosyası bozuk veya desteklenmiyor. Lütfen geçerli bir MP4, MOV (H.264) veya WebM dosyası deneyin.",
       );
     }
   } catch (error) {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const validators = vi.hoisted(() => ({
+  VIDEO_ACCEPT: "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov",
   loadVideoFile: vi.fn(),
   loadCoverFile: vi.fn(),
   createVideoPoster: vi.fn(),
@@ -16,7 +17,7 @@ import ReelDraftEditor from "./ReelDraftEditor";
 function inputs() {
   const all = [...document.querySelectorAll<HTMLInputElement>('input[type="file"]')];
   return {
-    video: all.find((input) => input.accept === "video/mp4,video/webm")!,
+    video: all.find((input) => input.accept.includes("video/mp4"))!,
     cover: all.find((input) => input.accept.includes("image/"))!,
   };
 }

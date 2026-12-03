@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "./server-supabase-target";
 import {
   createShareSnapshot,
   deserializeShareSnapshot,
@@ -71,7 +72,7 @@ declare global {
  * dağıtımı için bunun yerine paylaşılan, kalıcı bir database/object storage adapter'ı gerekir.
  */
 export function shouldUseSupabase(env: NodeJS.ProcessEnv): boolean {
-  return Boolean(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY);
+  return Boolean(guardedSupabaseUrl(env) && guardedSupabaseSecret(env));
 }
 
 export function getShareStore(env: NodeJS.ProcessEnv = process.env): ShareStore {

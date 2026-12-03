@@ -48,6 +48,7 @@ import { computeGrid, GRID_COLUMNS } from "@/lib/grid";
 import { gridCellMediaSrc } from "@/lib/grid-ratio";
 import { reorderGridPosts, reorderPlannedInGrid } from "@/lib/grid-reorder";
 import { monthLabel } from "@/lib/project-ops";
+import UploadProgressPanel from "@/components/UploadProgressPanel";
 import { type TypeFilter } from "@/lib/plan-stats";
 import {
   addExistingPost,
@@ -600,7 +601,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     );
   }
   if (brands.length === 0 || !activeBrandId) {
-    return <Onboarding onCreate={createBrand} />;
+    return <Onboarding onCreate={createBrand} userEmail={userEmail} onLogout={onLogout} />;
   }
 
   return (
@@ -653,6 +654,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                 </button>
               </div>
             ) : null}
+            <UploadProgressPanel />
             {syncError ? (
               <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
                 {syncError}
@@ -938,7 +940,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                     renderGrid={(args) => <SortableGrid {...args} onReorder={handleReorderGrid} />}
                   />
                   <p className="mt-3 text-sm text-neutral-500">
-                    Görseller merkezden kırpılır: Post ve Reel 3:4 ({GRID_COLUMNS} sütun).
+                    Görseller merkezden kırpılır: Post ve Reel 4:5 ({GRID_COLUMNS} sütun).
                   </p>
                 </section>
               </div>
@@ -1132,7 +1134,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
             >
               <XMarkIcon className="size-4" aria-hidden="true" />
             </button>
-            <AppSidebar view={view} onNavigate={navigate} badges={{ feedback: notifications.count }} />
+            <AppSidebar view={view} onNavigate={navigate} badges={{ feedback: notifications.count }} userEmail={userEmail} onLogout={onLogout} />
           </div>
         </div>
       ) : null}

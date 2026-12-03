@@ -11,6 +11,7 @@ import {
   type ShareSnapshot,
   type ShareSnapshotInput,
 } from "./share";
+import { safeErrorDetails, safeErrorMessage } from "./log-redaction";
 import { getShareStorageConfig, type ShareStorageConfig } from "./share-config";
 import { generateShareToken, isValidShareToken } from "./share-token";
 import type { ShareCreateOptions, ShareStore } from "./share-store";
@@ -131,10 +132,10 @@ export class SupabaseShareStore implements ShareStore {
         lastError = error;
         // §10: yarım share bırakılmaz — hem görsel hem video objeleri temizlenir.
         if (uploadedImages.length > 0) {
-          try { await this.driver.remove(uploadedImages); } catch (cleanupError) { console.warn("[share] Orphan görseller temizlenemedi:", cleanupError); }
+          try { await this.driver.remove(uploadedImages); } catch (cleanupError) { console.warn("[share] Orphan görseller temizlenemedi:", safeErrorDetails(cleanupError)); }
         }
         if (uploadedMedia.length > 0) {
-          try { await this.driver.removeMedia(uploadedMedia); } catch (cleanupError) { console.warn("[share] Orphan videolar temizlenemedi:", cleanupError); }
+          try { await this.driver.removeMedia(uploadedMedia); } catch (cleanupError) { console.warn("[share] Orphan videolar temizlenemedi:", safeErrorDetails(cleanupError)); }
         }
         if (!(error instanceof Error) || !error.message.includes("duplicate")) break;
       }
@@ -296,21 +297,21 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async upload(path, body, contentType) {
       const { error } = await client.storage.from(config.bucket).upload(path, body, { contentType, upsert: false });
       if (error) {
-        console.error("[share-api]", { step: "upload_image", bucket: config.bucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "upload_image", bucket: config.bucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-images upload başarısız: ${error.message}`);
       }
     },
     async uploadMedia(path, body, contentType) {
       const { error } = await client.storage.from(config.mediaBucket).upload(path, body, { contentType, upsert: false });
       if (error) {
-        console.error("[share-api]", { step: "upload_media", bucket: config.mediaBucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "upload_media", bucket: config.mediaBucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-media upload başarısız: ${error.message}`);
       }
     },
     async downloadWorkspaceMedia(path) {
       const { data, error } = await client.storage.from(config.workspaceBucket).download(path);
       if (error || !data) {
-        console.error("[share-api]", { step: "download_workspace_media", bucket: config.workspaceBucket, errorName: error?.name, error: error?.message ?? "nesne bulunamadı" });
+        console.error("[share-api]", { step: "download_workspace_media", bucket: config.workspaceBucket, errorName: error?.name, error: safeErrorMessage(error, "nesne bulunamadı") });
         throw new Error(`workspace-media okuma başarısız: ${error?.message ?? "nesne bulunamadı"}`);
       }
       return new Uint8Array(await data.arrayBuffer());
@@ -318,28 +319,28 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async remove(paths) {
       const { error } = await client.storage.from(config.bucket).remove(paths);
       if (error) {
-        console.error("[share-api]", { step: "remove_images", bucket: config.bucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "remove_images", bucket: config.bucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-images cleanup başarısız: ${error.message}`);
       }
     },
     async removeMedia(paths) {
       const { error } = await client.storage.from(config.mediaBucket).remove(paths);
       if (error) {
-        console.error("[share-api]", { step: "remove_media", bucket: config.mediaBucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "remove_media", bucket: config.mediaBucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-media cleanup başarısız: ${error.message}`);
       }
     },
     async insert(row) {
       const { error } = await client.from("share_snapshots").insert(row);
       if (error) {
-        console.error("[share-api]", { step: "insert_snapshot", errorName: error.name, errorCode: error.code, error: error.message });
+        console.error("[share-api]", { step: "insert_snapshot", errorName: error.name, errorCode: error.code, error: safeErrorMessage(error) });
         throw new Error(error.code === "23505" ? "duplicate token" : `share_snapshots insert başarısız: ${error.message}`);
       }
     },
     async find(token) {
       const { data, error } = await client.from("share_snapshots").select("token,version,created_at,payload,expires_at,revoked_at").eq("token", token).maybeSingle();
       if (error) {
-        console.error("[share-api]", { step: "find_snapshot", errorName: error.name, errorCode: error.code, error: error.message });
+        console.error("[share-api]", { step: "find_snapshot", errorName: error.name, errorCode: error.code, error: safeErrorMessage(error) });
         throw new Error(`share_snapshots okuma başarısız: ${error.message}`);
       }
       return data as SnapshotRow | null;
@@ -347,7 +348,7 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async sign(path, seconds) {
       const { data, error } = await client.storage.from(config.bucket).createSignedUrl(path, seconds);
       if (error || !data) {
-        console.error("[share-api]", { step: "sign_image", bucket: config.bucket, errorName: error?.name, error: error?.message ?? "bilinmeyen hata" });
+        console.error("[share-api]", { step: "sign_image", bucket: config.bucket, errorName: error?.name, error: safeErrorMessage(error, "bilinmeyen hata") });
         throw new Error(`share-images signed URL üretilemedi: ${error?.message ?? "bilinmeyen hata"}`);
       }
       return data.signedUrl;
@@ -355,7 +356,7 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async signMedia(path, seconds) {
       const { data, error } = await client.storage.from(config.mediaBucket).createSignedUrl(path, seconds);
       if (error || !data) {
-        console.error("[share-api]", { step: "sign_media", bucket: config.mediaBucket, errorName: error?.name, error: error?.message ?? "bilinmeyen hata" });
+        console.error("[share-api]", { step: "sign_media", bucket: config.mediaBucket, errorName: error?.name, error: safeErrorMessage(error, "bilinmeyen hata") });
         throw new Error(`share-media signed URL üretilemedi: ${error?.message ?? "bilinmeyen hata"}`);
       }
       return data.signedUrl;
@@ -363,7 +364,7 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async revoke(token, revokedAt) {
       const { error } = await client.from("share_snapshots").update({ revoked_at: revokedAt }).eq("token", token);
       if (error) {
-        console.error("[share-api]", { step: "revoke_snapshot", errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "revoke_snapshot", errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share_snapshots revoke başarısız: ${error.message}`);
       }
     },

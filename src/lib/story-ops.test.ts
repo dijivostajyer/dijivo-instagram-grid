@@ -43,10 +43,10 @@ describe("story-ops", () => {
 });
 
 describe("grid-ratio", () => {
-  it("Post ve Reel 3:4", () => {
-    expect(gridCellAspectClass("post")).toBe("aspect-[3/4]");
-    expect(gridCellAspectClass("carousel")).toBe("aspect-[3/4]");
-    expect(gridCellAspectClass(undefined)).toBe("aspect-[3/4]");
-    expect(gridCellAspectClass("reel")).toBe("aspect-[3/4]");
+  it("Post ve Reel 4:5", () => {
+    expect(gridCellAspectClass("post")).toBe("aspect-[4/5]");
+    expect(gridCellAspectClass("carousel")).toBe("aspect-[4/5]");
+    expect(gridCellAspectClass(undefined)).toBe("aspect-[4/5]");
+    expect(gridCellAspectClass("reel")).toBe("aspect-[4/5]");
   });
 });

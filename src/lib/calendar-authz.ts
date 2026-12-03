@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "./server-supabase-target";
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 
@@ -32,8 +33,8 @@ export async function assertCalendarScope(
   scope: { brandId: string; projectId?: string },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<NextResponse | null> {
-  const url = env.SUPABASE_URL?.trim();
-  const secret = env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl(env)?.trim();
+  const secret = guardedSupabaseSecret(env)?.trim();
   if (!url || !secret) return NextResponse.json({ error: "Sunucu Supabase yapılandırması eksik." }, { status: 503 });
   const client = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
 
@@ -80,8 +81,8 @@ export async function assertPostInBrand(
   postId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<NextResponse | null> {
-  const url = env.SUPABASE_URL?.trim();
-  const secret = env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl(env)?.trim();
+  const secret = guardedSupabaseSecret(env)?.trim();
   if (!url || !secret) return NextResponse.json({ error: "Sunucu Supabase yapılandırması eksik." }, { status: 503 });
   const client = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
   const post = await client

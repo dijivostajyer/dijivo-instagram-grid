@@ -1,9 +1,12 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "@/lib/server-supabase-target";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
 
+import { safeErrorMessage } from "@/lib/log-redaction";
+
 function adminClient() {
-  const url = process.env.SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl()?.trim();
+  const secret = guardedSupabaseSecret()?.trim();
   if (!url || !secret) return null;
   return createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
 }
@@ -13,7 +16,7 @@ function logFailure(step: string, error: { code?: string; message?: string; name
     step,
     errorName: error?.name ?? "SupabaseError",
     errorCode: error?.code,
-    error: error?.message ?? "Bilinmeyen hata",
+    error: safeErrorMessage(error, "Bilinmeyen hata"),
   });
 }
 

@@ -15,6 +15,11 @@ import {
   type CalendarStoreLike,
 } from "@/lib/calendar-store";
 import { withBasePath } from "@/lib/base-path";
+import {
+  CONFIG_RETRY_DELAYS_MS,
+  fetchCalendarConfig,
+  unavailableCalendarStore,
+} from "@/lib/calendar-config-client";
 import type { CalendarItem } from "@/lib/calendar-types";
 
 export type CalendarLoadState = "idle" | "loading" | "ready" | "error";
@@ -59,15 +64,13 @@ function isNotFound(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { status?: unknown }).status === 404;
 }
 
-interface CalendarConfigResponse {
-  supabase?: boolean;
-}
-
 /**
  * Takvim veri katmanı (§22/§28/§36).
  *
- * - `/api/calendar/config` bir kez probe edilir; Supabase
- *   yapılandırmışsa API katmanı, yoksa yerel depo kullanılır.
+ * - `/api/calendar/config` probe edilir; Supabase
+ *   yapılandırmışsa API katmanı kullanılır. YEREL depoya yalnızca sunucu açıkça "Supabase yapılandırılmamış"
+ *   derse (200 + supabase:false) geçilir. Geçici hata (401/429/5xx/ağ) "Supabase yok" sayılmaz: sınırlı yeniden
+ *   deneme yapılır, sonra görünür hata durumu ("Tekrar dene") gösterilir; kayıtlı takvim sessizce boş görünmez.
  *   Secret key istemci bundle'ına asla girmez.
  * - Kayıt işlemleri optimistic: UI anında güncellenir, hata
  *   durumunda rollback + "Kaydedilemedi" (§36).
@@ -91,39 +94,49 @@ export function useCalendarStore(
   isSyncPendingRef.current = isSyncPending;
   const syncTickRef = useRef(syncSettledTick);
   syncTickRef.current = syncSettledTick;
+  // Config probe'unu yeniden başlatmak için (geçici hata sonrası "Tekrar dene").
+  const [probeTick, setProbeTick] = useState(0);
 
   // §22/§28: depo seçimi — Supabase varsa API katmanı,
   // yoksa yerel depo. Secret asla istemciye gitmez.
   useEffect(() => {
     let cancelled = false;
-    let localStore: CalendarStoreLike | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const configUrl = withBasePath("/api/calendar/config");
     void (async () => {
-      try {
-        const response = await fetch(withBasePath("/api/calendar/config"), {
-          cache: "no-store",
-        });
-        if (!response.ok) throw new Error("config yok");
-        const config = (await response.json()) as CalendarConfigResponse;
+      for (let attempt = 0; ; attempt += 1) {
+        const outcome = await fetchCalendarConfig(configUrl);
         if (cancelled) return;
-        if (config.supabase) {
+        if (outcome.kind === "supabase") {
           setUsingSupabase(true);
           setStore(createApiCalendarStore("/api/calendar"));
           return;
         }
-      } catch {
-        // API katmanı yanıtlamıyorsa yerel depoya düş.
+        if (outcome.kind === "local") {
+          // Sunucu AÇIKÇA "Supabase yapılandırılmamış" dedi: mevcut çevrimdışı/yerel davranış.
+          setUsingSupabase(false);
+          setStore(new LocalCalendarStore());
+          return;
+        }
+        const delay = CONFIG_RETRY_DELAYS_MS[attempt];
+        if (delay === undefined) {
+          // Geçici sorun sürüyor: yerel depoya SESSİZCE düşme; görünür hata + "Tekrar dene".
+          console.error("[calendar] Takvim yapılandırması doğrulanamadı:", outcome.reason);
+          setUsingSupabase(false);
+          setStore(unavailableCalendarStore);
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(delay, outcome.retryAfterMs ?? 0));
+        });
+        if (cancelled) return;
       }
-      if (cancelled) return;
-      if (!localStore) {
-        localStore = new LocalCalendarStore();
-      }
-      setUsingSupabase(false);
-      setStore(localStore);
     })();
     return () => {
       cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
-  }, []);
+  }, [probeTick]);
 
   const load = useCallback(
     async (activeStore: CalendarStoreLike) => {
@@ -318,6 +331,13 @@ export function useCalendarStore(
     updateItem,
     removeItem,
     refresh: useCallback(async () => {
+      if (store === unavailableCalendarStore) {
+        // Config doğrulanamamıştı: önce config probe'unu yeniden başlat (depo çözülene kadar "yükleniyor").
+        setStore(null);
+        setLoadState("idle");
+        setProbeTick((tick) => tick + 1);
+        return;
+      }
       if (store && brandId && projectId) await load(store);
     }, [store, brandId, projectId, load]),
   };

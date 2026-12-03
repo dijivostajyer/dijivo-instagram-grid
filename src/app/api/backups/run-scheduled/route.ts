@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { safeErrorMessage } from "@/lib/log-redaction";
 import { NO_STORE, createBackupEngine, engineUnavailable, verifyCronRequest } from "@/lib/backup/server";
 
 export const runtime = "nodejs";
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
       try {
         result = await engine.runScheduled();
       } catch (error) {
-        console.error("[backup]", { event: "scheduled_route_error", error: error instanceof Error ? error.message : "bilinmeyen hata" });
+        console.error("[backup]", { event: "scheduled_route_error", error: safeErrorMessage(error) });
         result = { status: "failed", error: "Zamanlanmış yedekleme çalıştırılamadı." };
       } finally {
         clearInterval(timer);

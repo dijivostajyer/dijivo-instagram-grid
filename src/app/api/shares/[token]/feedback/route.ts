@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { safeErrorMessage } from "@/lib/log-redaction";
 import { createRateLimiter } from "@/lib/rate-limit";
 import { handleFeedbackGet, handleFeedbackPost } from "@/lib/share-feedback-api";
 import { getShareFeedbackStore } from "@/lib/share-feedback-store";
@@ -21,7 +22,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
     });
     return NextResponse.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    console.error("[share-feedback]", { step: "post", error: error instanceof Error ? error.message : "bilinmeyen hata" });
+    console.error("[share-feedback]", { step: "post", error: safeErrorMessage(error) });
     return NextResponse.json({ error: "Geri bildirim kaydedilemedi. Lütfen tekrar deneyin.", code: "FEEDBACK_SAVE_FAILED" }, { status: 500 });
   }
 }
@@ -32,7 +33,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
     const result = await handleFeedbackGet(token, { shareStore: getShareStore(), feedbackStore: getShareFeedbackStore() });
     return NextResponse.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    console.error("[share-feedback]", { step: "get", error: error instanceof Error ? error.message : "bilinmeyen hata" });
+    console.error("[share-feedback]", { step: "get", error: safeErrorMessage(error) });
     return NextResponse.json({ error: "Geri bildirimler okunamadı.", code: "FEEDBACK_READ_FAILED" }, { status: 500 });
   }
 }
