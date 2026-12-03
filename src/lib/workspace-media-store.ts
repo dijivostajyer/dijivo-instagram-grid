@@ -8,7 +8,17 @@
  */
 const STORAGE_PREFIX = "storage:workspace-media/";
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+import {
+  failMediaUpload,
+  finishMediaUpload,
+  isMediaUploadCancelled,
+  startMediaUpload,
+  updateMediaUpload,
+} from "./media-upload-state";
+import { RESUMABLE_THRESHOLD_BYTES, normalizeUploadMime } from "./media-upload-policy";
+import { MediaUploadCancelledError, describeUploadError, startResumableUpload } from "./resumable-upload";
 import { getSupabaseBrowserClient } from "./supabase-browser";
+import { withBasePath } from "./base-path";
 
 export function isWorkspaceMediaRef(value: string | undefined): value is string {
   return Boolean(value?.startsWith(STORAGE_PREFIX));
@@ -77,6 +87,20 @@ export async function duplicateWorkspaceMedia(value: string, purpose: string): P
   return uploadFromUrl(source, purpose);
 }
 
+/**
+ * Zaten bayt olarak çözülmüş medyayı (ör. paylaşım hazırlığında IndexedDB'den
+ * okunan) kullanıcının Storage'ına yükler. Oturum yoksa `null`.
+ */
+export async function uploadWorkspaceMediaBytes(bytes: Uint8Array, mime: string, purpose: string): Promise<string | null> {
+  if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new Error("Medya 100 MB sınırını aşıyor.");
+  const db = getSupabaseBrowserClient();
+  if (!db) return null;
+  const { data: userData } = await db.auth.getUser();
+  const user = userData.user;
+  if (!user) return null;
+  return uploadBlob(db, user.id, new Blob([bytes as BlobPart], { type: mime }), mime, purpose, `bytes:${crypto.randomUUID()}`);
+}
+
 async function uploadFromUrl(value: string, purpose: string): Promise<string> {
   const blobResponse = await fetch(value);
   if (!blobResponse.ok) throw new Error(`Yerel medya okunamadı (HTTP ${blobResponse.status}).`);
@@ -90,11 +114,92 @@ async function uploadFromUrl(value: string, purpose: string): Promise<string> {
   const { data: userData } = await db.auth.getUser();
   const user = userData.user;
   if (!user) throw new Error("Medya yüklemek için giriş yapın.");
+  return uploadBlob(db, user.id, blob, mime, purpose, value);
+}
+
+/** Kaynak başına sabit nesne yolu: aynı kaynağın yeniden denemesi aynı yola yazar (kaldığı yerden devam). */
+const resumablePathBySource = new Map<string, string>();
+
+async function uploadBlob(
+  db: NonNullable<ReturnType<typeof getSupabaseBrowserClient>>,
+  userId: string,
+  blob: Blob,
+  rawMime: string,
+  purpose: string,
+  sourceKey: string,
+): Promise<string> {
+  // MOV (video/quicktime) bucket'ın izinli türü olmadığından mp4 olarak saklanır (bkz. media-upload-policy).
+  const mime = normalizeUploadMime(rawMime);
+  if (blob.size > RESUMABLE_THRESHOLD_BYTES) return uploadResumable(db, userId, blob, mime, purpose, sourceKey);
   const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1] || "bin";
-  const path = `${user.id}/${purpose}/${crypto.randomUUID()}.${extension}`;
+  const path = `${userId}/${purpose}/${crypto.randomUUID()}.${extension}`;
   const { data: ticket, error: ticketError } = await db.storage.from("workspace-media").createSignedUploadUrl(path, { upsert: false });
   if (ticketError || !ticket) throw new Error(`Medya yükleme bağlantısı oluşturulamadı: ${ticketError?.message ?? "bilinmeyen hata"}`);
   const { error } = await db.storage.from("workspace-media").uploadToSignedUrl(path, ticket.token, blob, { contentType: mime, upsert: false });
   if (error) throw new Error(`Medya Storage'a yüklenemedi: ${error.message}`);
   return `${STORAGE_PREFIX}${path}`;
+}
+
+/**
+ * 6 MB üzeri dosyalar: sunucu doğrulaması (/api/media/upload-intent) + TUS resumable yükleme.
+ * Plan kaydı, bu fonksiyon çözülene (nesne Storage'da tamamlanana) kadar yazılmaz: çağıran zincir bekler.
+ */
+async function uploadResumable(
+  db: NonNullable<ReturnType<typeof getSupabaseBrowserClient>>,
+  userId: string,
+  blob: Blob,
+  mime: string,
+  purpose: string,
+  sourceKey: string,
+): Promise<string> {
+  if (isMediaUploadCancelled(sourceKey)) throw new MediaUploadCancelledError();
+  const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  if (!baseUrl || !anonKey) throw new Error("Supabase yapılandırılmadı.");
+  const accessToken = async () => {
+    const { data } = await db.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) throw new Error("Medya yüklemek için giriş yapın.");
+    return token;
+  };
+  const label = purpose.endsWith("/video") ? "Reel videosu" : "Medya";
+  startMediaUpload(sourceKey, label, blob.size, () => undefined);
+  try {
+    let path = resumablePathBySource.get(sourceKey);
+    if (!path) {
+      const response = await fetch(withBasePath("/api/media/upload-intent"), {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${await accessToken()}` },
+        body: JSON.stringify({ purpose, size: blob.size, mime }),
+      });
+      const intent = (await response.json().catch(() => ({}))) as { path?: string; contentType?: string; error?: string };
+      if (!response.ok || !intent.path || !intent.contentType) throw new Error(intent.error ?? "Yükleme izni alınamadı.");
+      // Sunucu yolu oturum sahibinin kimliğiyle başlamalı (RLS ile aynı kural); aksi halde reddet.
+      if (!intent.path.startsWith(`${userId}/`)) throw new Error("Yükleme yolu doğrulanamadı.");
+      path = intent.path;
+      resumablePathBySource.set(sourceKey, path);
+    }
+    const handle = startResumableUpload({
+      endpoint: `${baseUrl.replace(/\/+$/, "")}/storage/v1/upload/resumable`,
+      bucket: "workspace-media",
+      objectName: path,
+      contentType: mime,
+      blob,
+      anonKey,
+      getAccessToken: accessToken,
+      fingerprintKey: `${userId}|${sourceKey}|${blob.size}`,
+      onProgress: (loaded, total) => updateMediaUpload(sourceKey, { phase: "uploading", loaded, total, message: undefined }),
+      onRetrying: () => updateMediaUpload(sourceKey, { phase: "retrying", message: "Bağlantı sorunu; yükleme otomatik olarak yeniden deneniyor…" }),
+    });
+    // İptal düğmesi bu yüklemeyi durdurur.
+    startMediaUpload(sourceKey, label, blob.size, handle.abort);
+    await handle.promise;
+    resumablePathBySource.delete(sourceKey);
+    finishMediaUpload(sourceKey);
+    return `${STORAGE_PREFIX}${path}`;
+  } catch (error) {
+    if (error instanceof MediaUploadCancelledError) throw error; // durum zaten "iptal" olarak işaretli
+    failMediaUpload(sourceKey, describeUploadError(error));
+    throw new Error(describeUploadError(error));
+  }
 }

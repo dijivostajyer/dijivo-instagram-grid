@@ -3,6 +3,7 @@
 import {
   ArchiveBoxIcon,
   ArrowDownTrayIcon,
+  ArrowRightOnRectangleIcon,
   CalendarDaysIcon,
   CalendarIcon,
   ChatBubbleLeftRightIcon,
@@ -71,11 +72,20 @@ export default function AppSidebar({
   view,
   onNavigate,
   badges,
+  userEmail,
+  onLogout,
 }: {
   view: AppView;
   onNavigate: (view: AppView) => void;
   /** Menü rozetleri (ör. okunmamış geri dönüş sayısı); 0 ise gösterilmez. */
   badges?: Partial<Record<AppView, number>>;
+  /** Oturum e-postası (yalnız `onLogout` ile birlikte, bilgi amaçlı). */
+  userEmail?: string;
+  /**
+   * Verilirse alt bölümde "Çıkış" sunulur. Yalnız mobil drawer'a verilir:
+   * topbar'daki "Çıkış" 768 px altında gizlidir.
+   */
+  onLogout?: () => void;
 }) {
   return (
     <div className="flex h-full flex-col bg-neutral-900 text-neutral-300">
@@ -116,6 +126,20 @@ export default function AppSidebar({
           );
         })}
       </nav>
+
+      {onLogout ? (
+        <div className="border-t border-white/10 px-3 py-3">
+          {userEmail ? <p className="truncate px-3 pb-2 text-xs text-neutral-400" title={userEmail}>{userEmail}</p> : null}
+          <button
+            type="button"
+            onClick={onLogout}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-neutral-300 transition hover:bg-white/5 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            <ArrowRightOnRectangleIcon className="size-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">Çıkış</span>
+          </button>
+        </div>
+      ) : null}
 
       <div className="border-t border-white/10 px-5 py-3 text-xs text-neutral-500">
         Yerel depolama etkin · Otomatik kaydetme

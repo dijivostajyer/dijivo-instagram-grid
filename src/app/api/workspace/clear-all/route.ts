@@ -1,9 +1,12 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "@/lib/server-supabase-target";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
 
+import { safeErrorMessage } from "@/lib/log-redaction";
+
 function adminClient() {
-  const url = process.env.SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl()?.trim();
+  const secret = guardedSupabaseSecret()?.trim();
   if (!url || !secret) return null;
   return createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
 }
@@ -13,7 +16,7 @@ function logFailure(step: string, error: { code?: string; message?: string; name
     step,
     errorName: error?.name ?? "SupabaseError",
     errorCode: error?.code,
-    error: error?.message ?? "Bilinmeyen hata",
+    error: safeErrorMessage(error, "Bilinmeyen hata"),
   });
 }
 
@@ -101,6 +104,21 @@ export async function POST(request: NextRequest) {
         logFailure("delete_calendar_items", calendarError);
         return NextResponse.json({ error: "Takvim verileri silinemedi." }, { status: 500 });
       }
+    }
+
+    // share_feedback_workflow_events FK'leri RESTRICT'tir (olay geçmişi kazara silinmesin diye):
+    // snapshot silinince feedback CASCADE ile gider, ama event varken bu işlem reddedilir.
+    // Bu rota bilinçli tam temizlik olduğu için event → feedback sırasıyla açıkça silinir.
+    // Adımlar ayrı PostgREST istekleridir (tek transaction değil); event silmesi geri alınamaz.
+    const { error: eventsError } = await client.from("share_feedback_workflow_events").delete().not("id", "is", null);
+    if (eventsError) {
+      logFailure("delete_feedback_events", eventsError);
+      return NextResponse.json({ error: "Geri bildirim geçmişi silinemedi." }, { status: 500 });
+    }
+    const { error: feedbackError } = await client.from("share_feedback").delete().not("id", "is", null);
+    if (feedbackError) {
+      logFailure("delete_feedback", feedbackError);
+      return NextResponse.json({ error: "Geri bildirimler silinemedi." }, { status: 500 });
     }
 
     const deletionResults = await Promise.all([

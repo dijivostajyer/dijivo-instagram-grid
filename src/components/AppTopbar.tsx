@@ -115,7 +115,14 @@ export default function AppTopbar({
             <PlusIcon className="size-4" aria-hidden="true" />
             <span className="hidden sm:inline">Yeni Marka</span>
           </button>
-          <button type="button" onClick={onLogout} className="hidden text-sm text-neutral-500 underline md:inline" title={userEmail}>Çıkış</button>
+          <button
+            type="button"
+            onClick={onLogout}
+            title={userEmail}
+            className="hidden h-10 min-w-11 items-center justify-center rounded-lg px-3 text-sm text-neutral-500 underline underline-offset-2 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-600 md:inline-flex"
+          >
+            Çıkış
+          </button>
         </div>
       </div>
     </header>

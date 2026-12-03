@@ -1,0 +1,67 @@
+name: CI
+
+# Bu workflow YALNIZCA test ve derleme doğrulaması yapar:
+#   - pull_request: her pull request'te (fork PR'ları dahil) çalışır; secret'a erişmez.
+#   - push: yalnızca aşağıdaki branch'lerde çalışır.
+# Gerçek Supabase bağlantısı, service-role anahtarı veya başka bir secret KULLANILMAZ.
+# Migration ve Supabase şema doğrulaması bu workflow'un kapsamında değildir.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - feature/cpanel-grid-deployment
+      - feature/revizyon-r2-video-yukleme
+
+# GITHUB_TOKEN yalnızca okuma yetkisiyle çalışır.
+permissions:
+  contents: read
+
+# Aynı ref için yeni çalışma, eskisini iptal eder.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      # actions/checkout v7.0.1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-node v7.1.0
+      # jsdom 30.1.1 (test ortamı) Node ^22.22.2 || ^24.15.0 gerektirir; Node 24.15 veya üzeri kullanılır.
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: ">=24.15.0 <25"
+          cache: npm
+
+      - name: Node ve npm sürümleri
+        run: |
+          node --version
+          npm --version
+
+      - name: Bağımlılıkları kur (npm ci)
+        run: npm ci
+
+      - name: TypeScript kontrolü
+        run: npx tsc --noEmit --incremental false
+
+      - name: Testler (Vitest)
+        run: npx vitest run
+
+      # NEXT_PUBLIC_* değerleri derleme anında pakete gömülür. Aşağıdakiler gerçek olmayan,
+      # yalnızca derlemenin geçmesi için verilen sahte değerlerdir; hiçbir dış servise bağlanılmaz.
+      - name: Production build (Next.js)
+        run: npm run build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://aaaaaaaaaaaaaaaaaaaa.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: dummy

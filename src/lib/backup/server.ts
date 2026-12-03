@@ -1,9 +1,11 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "../server-supabase-target";
 import { timingSafeEqual } from "node:crypto";
 
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 
 import packageJson from "../../../package.json";
+import { safeErrorMessage } from "../log-redaction";
 import { authenticateRequest } from "../server-auth";
 import { BackupEngine, BackupError } from "./engine";
 import { FileSystemBackupStore, resolveBackupDir } from "./files";
@@ -21,8 +23,8 @@ export function backupBuckets(env: NodeJS.ProcessEnv = process.env): string[] {
 }
 
 function adminClient(env: NodeJS.ProcessEnv) {
-  const url = env.SUPABASE_URL?.trim();
-  const secret = env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl(env)?.trim();
+  const secret = guardedSupabaseSecret(env)?.trim();
   if (!url || !secret) return null;
   return createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
 }
@@ -65,7 +67,7 @@ export async function authorizeBackupOwner(request: Request, env: NodeJS.Process
   if (!client) return { ok: false, response: NextResponse.json({ error: "Sunucu Supabase yapılandırması eksik." }, { status: 503 }) };
   const { data, error } = await client.from("workspace_bootstrap").select("owner_id").eq("id", true).maybeSingle();
   if (error) {
-    console.error("[backup]", { event: "owner_check_failed", errorCode: error.code, error: error.message });
+    console.error("[backup]", { event: "owner_check_failed", errorCode: error.code, error: safeErrorMessage(error) });
     return { ok: false, response: NextResponse.json({ error: "Yetki doğrulanamadı." }, { status: 500 }) };
   }
   if (!data?.owner_id || data.owner_id !== user.userId) {
@@ -102,7 +104,7 @@ export function backupErrorResponse(error: unknown, step: string): NextResponse 
     if (typeof error.extra.jobId === "string") body.jobId = error.extra.jobId;
     return NextResponse.json(body, { status: error.status, headers: NO_STORE });
   }
-  console.error("[backup]", { event: `${step}_error`, error: error instanceof Error ? error.message : "bilinmeyen hata" });
+  console.error("[backup]", { event: `${step}_error`, error: safeErrorMessage(error) });
   return NextResponse.json({ error: "İşlem tamamlanamadı. Lütfen tekrar deneyin." }, { status: 500, headers: NO_STORE });
 }
 

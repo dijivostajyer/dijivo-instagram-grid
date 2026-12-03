@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "./server-supabase-target";
 import { createClient } from "@supabase/supabase-js";
 
 export type RequestUser = { ok: true; userId: string } | { ok: false; status: 401 | 503; error: string };
@@ -7,8 +8,8 @@ export type RequestUser = { ok: true; userId: string } | { ok: false; status: 40
  * iptal edilmiş oturum kabul edilmez). Yalnız sunucuda kullanılır.
  */
 export async function authenticateRequest(request: Request, env: NodeJS.ProcessEnv = process.env): Promise<RequestUser> {
-  const url = env.SUPABASE_URL?.trim();
-  const secret = env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl(env)?.trim();
+  const secret = guardedSupabaseSecret(env)?.trim();
   if (!url || !secret) return { ok: false, status: 503, error: "Sunucu Supabase yapılandırması eksik." };
   const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
   if (!token) return { ok: false, status: 401, error: "Bu işlem için giriş yapın." };
