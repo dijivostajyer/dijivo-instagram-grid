@@ -89,7 +89,7 @@ SUPABASE_SECRET_KEY=
 | `SUPABASE_SECRET_KEY` | Runtime | Yalnız sunucu; asla `NEXT_PUBLIC_` yapılmaz. |
 | `EXPECTED_SUPABASE_PROJECT_REF` | Runtime | Yanlış projeye bağlanmayı önleyen koruma (aşağıya bakın). |
 | `SUPABASE_SHARE_BUCKET`, `SUPABASE_SHARE_MEDIA_BUCKET`, `SUPABASE_WORKSPACE_MEDIA_BUCKET`, `SHARE_TTL_DAYS` | Runtime | Sunucu tarafı. |
-| `INSTAGRAM_PROVIDER`, `INSTAGRAM_PROVIDER_API_KEY`, `INSTAGRAM_PROFILE_DATASET_ID` | Runtime | Yalnız sunucu. |
+| `INSTAGRAM_PROVIDER`, `INSTAGRAM_PROVIDER_API_KEY`, `INSTAGRAM_PROFILE_DATASET_ID`, `INSTAGRAM_APIFY_TOKEN`, `INSTAGRAM_APIFY_ACTOR` | Runtime | Yalnız sunucu. |
 | `BACKUP_DIR`, `BACKUP_CRON_SECRET` | Runtime | Yalnız sunucu. |
 | `PORT`, `HOST` | Runtime | `server.js` tarafından okunur. |
 
@@ -130,6 +130,25 @@ INSTAGRAM_PROFILE_DATASET_ID=<Instagram Profiles dataset id>
 ```
 
 Bu değişkenlerin hiçbirini `NEXT_PUBLIC_` ile başlatmayın. Kullanıcı arayüzü yalnız uygulamanın kendi iş kimliğini görür; Bright Data anahtarı ve snapshot kimliği tarayıcıya gönderilmez.
+
+### Instagram profil içe aktarma (Apify)
+
+Apify, aynı iş tablosunu (`instagram_import_jobs`) kullanır; ek migration gerekmez. Actor çalıştırması başlatılır, iş referansı `apify:<runId>` olarak yalnız sunucuda saklanır ve arayüz bitene kadar yoklar.
+
+```env
+INSTAGRAM_PROVIDER=apify
+INSTAGRAM_APIFY_TOKEN=<Apify API token>
+# İsteğe bağlı; boşsa apify~instagram-profile-scraper
+INSTAGRAM_APIFY_ACTOR=
+```
+
+- Her çalıştırma `maxItems=1` ve `maxTotalChargeUsd=0.02` ile sınırlanır; otomatik tekrar deneme yoktur. Apify Console → Billing → Limits'te aylık üst sınır ayrıca tanımlanmalıdır.
+- Bright Data değişkenleri silinmez; sağlayıcıya geri dönmek için yalnız `INSTAGRAM_PROVIDER=brightdata` yapılır.
+- Resmî Actor öne çıkan (highlight) içeriklerini vermez; içe aktarmada öne çıkanlar boş gelir. Carousel gönderilerin tüm görselleri (en fazla 10) aktarılır.
+- Instagram CDN bağlantıları imzalıdır ve süreleri dolar (görsel ~4-5 gün, video ~1-2 gün). Marka oluşturulduktan sonraki ilk kayıtta profil görseli, gönderi görselleri, carousel'in tüm görselleri ve reel videoları indirilip doğrulanır (tür imzası, MIME, boyut) ve `workspace-media` bucket'ında `<kullanıcı>/<marka>/<amaç>/ig-<özet>.<uzantı>` yoluna kopyalanır. Aynı medya aynı markaya yeniden aktarılırsa mevcut nesne kullanılır.
+- Kopyalanamayan görsel (süresi dolmuş, 4xx, desteklenmeyen tür) özgün bağlantısıyla saklanır ve kayıt sürer; kopyalanamayan reel videosu kapak + Instagram bağlantısı yedeğine düşer. Kalıcı hatalar aynı oturumda yeniden denenmez.
+- Aynı kullanıcı aynı profili içe aktarırken süren bir iş varsa yeni ücretli çalıştırma başlatılmaz, mevcut iş kullanılır.
+- Hata durumunda sunucu logunda yalnız HTTP durumu ve Apify hata türü yazılır; token ve yanıt gövdesi yazılmaz.
 
 ### İlk hesap ve teslim öncesi reset
 

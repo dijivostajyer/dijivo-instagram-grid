@@ -104,7 +104,11 @@ export function normalizeInstagramProfile(profile: import("./types").InstagramPr
       const videoUrl = optionalHttpUrl(post.videoUrl);
       const permalinkUrl = optionalHttpUrl(post.permalinkUrl);
       if (!post.id || !thumbnailUrl) return [];
-      return [{ id: String(post.id), type: post.type, thumbnailUrl, videoUrl, permalinkUrl, caption: typeof post.caption === "string" && post.caption.trim() ? post.caption : undefined, postedAt: optionalText(post.postedAt) }];
+      const extraImageUrls = (post.extraImageUrls ?? [])
+        .map((value) => optionalHttpUrl(value))
+        .filter((value): value is string => Boolean(value))
+        .slice(0, 9);
+      return [{ id: String(post.id), type: post.type, thumbnailUrl, extraImageUrls: extraImageUrls.length ? extraImageUrls : undefined, videoUrl, permalinkUrl, caption: typeof post.caption === "string" && post.caption.trim() ? post.caption : undefined, postedAt: optionalText(post.postedAt) }];
     }),
     highlights: (profile.highlights ?? []).flatMap((highlight) => {
       if (!highlight.id || !optionalText(highlight.title)) return [];

@@ -15,6 +15,7 @@ Proje: `dijivo-instagram-grid` (team Dijivo). Hedef kapsam: **Production**. Prev
 | `SHARE_TTL_DAYS` | İsteğe bağlı | karar | Boşsa kod varsayılanı |
 | `NEXT_PUBLIC_MAX_VIDEO_MB` | İsteğe bağlı | karar (≤ 100) | Build zamanı |
 | `INSTAGRAM_PROVIDER`, `INSTAGRAM_PROVIDER_API_KEY`, `INSTAGRAM_PROFILE_DATASET_ID` | Gerekirse (Sensitive anahtar) | Sağlayıcı hesabı | Yoksa profil içe aktarma kontrollü 503 verir |
+| `INSTAGRAM_APIFY_TOKEN`, `INSTAGRAM_APIFY_ACTOR` | `INSTAGRAM_PROVIDER=apify` ise (Sensitive token) | Apify hesabı | Token yoksa kontrollü 503; Actor boşsa `apify~instagram-profile-scraper` |
 | `BACKUP_DIR`, `BACKUP_CRON_SECRET` | Yalnız cPanel/kalıcı diskli ortam | — | Vercel'de kalıcı disk yok; uygulama içi yedek orada kullanılamaz |
 
 Koyulmayacaklar: `APP_ENV=staging` (production'da asla), `NEXT_PUBLIC_BASE_PATH` (Vercel kökünde boş; `/grid` yalnız cPanel alt dizin dağıtımı içindir — bu değer yanlış girilirse tüm yollar bozulur).

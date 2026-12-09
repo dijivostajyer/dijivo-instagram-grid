@@ -37,7 +37,7 @@ export interface NewBrandInput {
   followersCount?: number;
   followingCount?: number;
   /** Instagram import önizlemesinden kullanıcı tarafından seçilen gönderiler. */
-  importedPosts?: Array<{ id: string; thumbnailUrl: string; videoUrl?: string; permalinkUrl?: string; caption?: string; type?: "post" | "carousel" | "reel" | "unknown" }>;
+  importedPosts?: Array<{ id: string; thumbnailUrl: string; extraImageUrls?: string[]; videoUrl?: string; permalinkUrl?: string; caption?: string; type?: "post" | "carousel" | "reel" | "unknown" }>;
   /** Instagram import önizlemesinden kullanıcı tarafından seçilen öne çıkanlar. */
   importedHighlights?: Array<{ id: string; title: string; coverUrl?: string }>;
 }
@@ -139,6 +139,7 @@ export function createBrandState(
       id: `instagram-post-${post.id}`,
       source: "mevcut" as const,
       imageUrl: post.thumbnailUrl,
+      extraImageUrls: post.type === "carousel" && post.extraImageUrls?.length ? post.extraImageUrls : undefined,
       videoUrl: post.type === "reel" ? post.videoUrl : undefined,
       mediaType: post.type === "reel" && post.videoUrl ? "video" as const : undefined,
       externalUrl: post.type === "reel" ? post.permalinkUrl : undefined,

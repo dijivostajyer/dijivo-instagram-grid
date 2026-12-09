@@ -154,6 +154,19 @@ describe("marka oluşturma (§2/§3)", () => {
     expect(project.existingPosts[0]).toMatchObject({ source: "mevcut", postType: "reel", caption: "Yeni gönderi" });
     expect(result.brand.highlights?.[0]).toMatchObject({ title: "Kampanya" });
   });
+
+  it("içe aktarılan carousel'in ek görsellerini korur; diğer türlerde ek görsel yazmaz", () => {
+    const result = createBrandState(getDefaultAppState(), {
+      ...brandInput("Dijivo", "dijivo"),
+      importedPosts: [
+        { id: "c-1", thumbnailUrl: "https://cdn.example.test/1.jpg", extraImageUrls: ["https://cdn.example.test/2.jpg", "https://cdn.example.test/3.jpg"], type: "carousel" },
+        { id: "p-1", thumbnailUrl: "https://cdn.example.test/p.jpg", extraImageUrls: ["https://cdn.example.test/x.jpg"], type: "post" },
+      ],
+    }, NOW)!;
+    const [carousel, single] = projectFor(result.state, result.state.activeProjectId!).existingPosts;
+    expect(carousel).toMatchObject({ postType: "carousel", imageUrl: "https://cdn.example.test/1.jpg", extraImageUrls: ["https://cdn.example.test/2.jpg", "https://cdn.example.test/3.jpg"] });
+    expect(single.extraImageUrls).toBeUndefined();
+  });
 });
 
 describe("marka değiştirme ve izolasyon (§5/§20)", () => {

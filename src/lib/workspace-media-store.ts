@@ -101,6 +101,47 @@ export async function uploadWorkspaceMediaBytes(bytes: Uint8Array, mime: string,
   return uploadBlob(db, user.id, new Blob([bytes as BlobPart], { type: mime }), mime, purpose, `bytes:${crypto.randomUUID()}`);
 }
 
+/**
+ * Doğrulanmış bir Blob'u kullanıcının Storage'ına yükler. `objectId` verilirse nesne yolu
+ * sabittir (`<userId>/<purpose>/<objectId>.<ext>`): aynı kaynak aynı markaya yeniden
+ * aktarıldığında yeni kopya oluşmaz, var olan nesne kullanılır. 6 MB üstü dosyalar
+ * mevcut resumable akışa (sunucu doğrulamalı, rastgele yol) düşer.
+ */
+export async function uploadWorkspaceMediaBlob(blob: Blob, mime: string, purpose: string, objectId?: string): Promise<string> {
+  if (blob.size > MAX_UPLOAD_BYTES) throw new Error("Medya 100 MB sınırını aşıyor.");
+  const db = getSupabaseBrowserClient();
+  if (!db) throw new Error("Medya yüklemek için giriş yapın.");
+  const { data: userData } = await db.auth.getUser();
+  const user = userData.user;
+  if (!user) throw new Error("Medya yüklemek için giriş yapın.");
+  const normalizedMime = normalizeUploadMime(mime);
+  if (!objectId || blob.size > RESUMABLE_THRESHOLD_BYTES) {
+    return uploadBlob(db, user.id, blob, normalizedMime, purpose, objectId ? `${purpose}/${objectId}` : `blob:${crypto.randomUUID()}`);
+  }
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(objectId)) throw new Error("Geçersiz medya kimliği.");
+  const extension = normalizedMime === "image/jpeg" ? "jpg" : normalizedMime.split("/")[1] || "bin";
+  const path = `${user.id}/${purpose}/${objectId}.${extension}`;
+  const ref = `${STORAGE_PREFIX}${path}`;
+  const bucket = db.storage.from("workspace-media");
+  const { data: ticket, error: ticketError } = await bucket.createSignedUploadUrl(path, { upsert: false });
+  if (ticketError || !ticket) {
+    if (isAlreadyExistsError(ticketError)) return ref;
+    throw new Error(`Medya yükleme bağlantısı oluşturulamadı: ${ticketError?.message ?? "bilinmeyen hata"}`);
+  }
+  const { error } = await bucket.uploadToSignedUrl(path, ticket.token, blob, { contentType: normalizedMime, upsert: false });
+  if (error && !isAlreadyExistsError(error)) throw new Error(`Medya Storage'a yüklenemedi: ${error.message}`);
+  return ref;
+}
+
+/** Storage "nesne zaten var" yanıtı (409 / Duplicate): aynı içerik daha önce yüklenmiş demektir. */
+export function isAlreadyExistsError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { statusCode?: unknown; status?: unknown; error?: unknown; message?: unknown };
+  return String(record.statusCode ?? record.status ?? "") === "409"
+    || /duplicate|already exists/i.test(String(record.error ?? ""))
+    || /duplicate|already exists/i.test(String(record.message ?? ""));
+}
+
 async function uploadFromUrl(value: string, purpose: string): Promise<string> {
   const blobResponse = await fetch(value);
   if (!blobResponse.ok) throw new Error(`Yerel medya okunamadı (HTTP ${blobResponse.status}).`);

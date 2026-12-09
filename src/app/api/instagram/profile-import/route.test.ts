@@ -28,6 +28,9 @@ vi.mock("@supabase/supabase-js", () => ({
       select: () => {
         const chain = {
           eq: (column: string, value: unknown) => { state.eqCalls.push([column, value]); return chain; },
+          gt: () => chain,
+          order: () => chain,
+          limit: () => chain,
           maybeSingle: async () => ({ data: state.job && state.eqCalls.some(([c, v]) => c === "user_id" && v === state.job!.owner) ? state.job : null, error: null }),
         };
         return chain;
@@ -87,6 +90,23 @@ describe("POST /api/instagram/profile-import", () => {
     const response = await post({ url: "https://www.instagram.com/dijivo/" });
     expect(response.status).toBe(503);
     expect((await response.json()).code).toBe("INSTAGRAM_PROVIDER_NOT_CONFIGURED");
+  });
+
+  it("aynı kullanıcı + profil için süren iş varsa yeniden kullanılır; ikinci FATURALI çalıştırma başlatılmaz", async () => {
+    const { provider, start } = makeProvider(); state.provider = provider;
+    state.job = { id: "3c2f6a5e-0000-4000-8000-0000000000aa", snapshot_id: "sd_inflight", owner: "user-1" };
+    const response = await post({ url: "https://www.instagram.com/dijivo/" });
+    expect(response.status).toBe(202);
+    expect((await response.json()).jobId).toBe("3c2f6a5e-0000-4000-8000-0000000000aa");
+    expect(start).not.toHaveBeenCalled();
+    expect(state.inserted).toEqual([]);
+  });
+
+  it("süren iş başka sağlayıcıya aitse yeniden kullanılmaz; yeni iş başlatılır", async () => {
+    const { provider, start } = makeProvider(); state.provider = provider;
+    state.job = { id: "3c2f6a5e-0000-4000-8000-0000000000bb", snapshot_id: "apify:RUN1", owner: "user-1" };
+    expect((await post({ url: "https://www.instagram.com/dijivo/" })).status).toBe(202);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
   it("geçerli istek: kullanıcı kimliğiyle iş kaydı (user_id = oturum sahibi), 202 + jobId; sağlayıcı yalnız kullanıcı adıyla çağrılır", async () => {

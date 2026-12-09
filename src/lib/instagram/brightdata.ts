@@ -2,7 +2,8 @@ import type {
   InstagramHighlight,
   InstagramPost,
   InstagramProfile,
-  InstagramProvider,
+  InstagramImportState,
+  AsyncInstagramProvider,
   InstagramProviderResult,
 } from "./types";
 import { isInstagramPostUrl, isPlayableVideoUrl } from "../reel-media";
@@ -32,9 +33,7 @@ export interface BrightDataProviderOptions {
   wait?: (milliseconds: number) => Promise<void>;
 }
 
-export type BrightDataImportState =
-  | { status: "preparing" }
-  | { status: "ready"; result: InstagramProviderResult };
+export type BrightDataImportState = InstagramImportState;
 
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -144,13 +143,15 @@ function snapshotId(value: unknown): string | undefined {
 }
 
 function errorForStatus(status: number): InstagramProviderError {
+  // Teşhis için yalnız HTTP durumu loglanır; anahtar ve yanıt gövdesi asla loglanmaz.
+  console.error("[instagram/brightdata] İstek başarısız:", { provider: "brightdata", httpStatus: status });
   if (status === 401 || status === 403) return new InstagramProviderError("Instagram veri sağlayıcısı yetkilendirmesi başarısız oldu.");
   if (status === 404) return new InstagramProviderError("Instagram profili bulunamadı.");
   if (status === 429) return new InstagramProviderError("Instagram verileri için geçici istek sınırına ulaşıldı. Lütfen biraz sonra tekrar deneyin.");
   return new InstagramProviderError("Instagram bilgileri şu anda alınamıyor. Lütfen tekrar deneyin.");
 }
 
-export class BrightDataInstagramProvider implements InstagramProvider {
+export class BrightDataInstagramProvider implements AsyncInstagramProvider {
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
   private readonly pollAttempts: number;
@@ -192,6 +193,8 @@ export class BrightDataInstagramProvider implements InstagramProvider {
 
   /** Tek progress kontrolü yapar; hazır olduğunda yalnız normalize edilmiş sonucu döndürür. */
   async getProfileImport(snapshot: string, username: string): Promise<BrightDataImportState> {
+    // Başka sağlayıcının (ör. "apify:") iş referansı Bright Data'ya gönderilmez.
+    if (!/^[A-Za-z0-9_-]+$/.test(snapshot)) throw new InstagramProviderError("Instagram bilgileri şu anda alınamıyor. Lütfen tekrar deneyin.");
     const progress = await this.request(`${API_BASE}/progress/${encodeURIComponent(snapshot)}`, { headers: this.headers() });
     const progressBody = await this.json(progress);
     if (!progress.ok) throw errorForStatus(progress.status);
@@ -202,6 +205,10 @@ export class BrightDataInstagramProvider implements InstagramProvider {
     const record = records[0];
     if (!record) throw new InstagramProviderError("Instagram profili bulunamadı.");
     return { status: "ready", result: this.toResult(record, username) };
+  }
+
+  ownsJobRef(jobRef: string): boolean {
+    return /^[A-Za-z0-9_-]+$/.test(jobRef);
   }
 
   private toResult(record: RecordValue, username: string): InstagramProviderResult {
@@ -288,6 +295,7 @@ export class BrightDataInstagramProvider implements InstagramProvider {
     try {
       return await this.fetchImpl(input, { ...init, signal: controller.signal });
     } catch (error) {
+      console.error("[instagram/brightdata] Bağlantı hatası:", { provider: "brightdata", reason: error instanceof Error && error.name === "AbortError" ? "timeout" : "network" });
       if (error instanceof DOMException && error.name === "AbortError") {
         throw new InstagramProviderError("Instagram bilgileri şu anda alınamıyor. Lütfen tekrar deneyin.");
       }

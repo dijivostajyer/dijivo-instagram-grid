@@ -43,6 +43,7 @@ function fixtureTables(): Record<string, TableRow[]> {
 const SECRETS = {
   SUPABASE_SECRET_KEY: "sb_secret_TEST_DO_NOT_LEAK_0123456789",
   INSTAGRAM_PROVIDER_API_KEY: "brightdata_TEST_DO_NOT_LEAK_abcdef",
+  INSTAGRAM_APIFY_TOKEN: "apify_api_TEST_DO_NOT_LEAK_abcdef",
   BACKUP_CRON_SECRET: "cron_TEST_DO_NOT_LEAK_secret_value_123456",
 };
 
@@ -206,7 +207,7 @@ describe("manuel yedek", () => {
       expect(pkg.entries.every((name) => name === "manifest.json" || name.startsWith("database/") || name.startsWith("storage/"))).toBe(true);
       expect(pkg.entries.some((name) => /(^|\/)\.env/.test(name))).toBe(false);
       // Manifest yalnız hariç tutulanların ADINI yazar; hiçbir env ataması/değeri yoktur.
-      expect(contents).not.toMatch(/(SUPABASE_SECRET_KEY|BACKUP_CRON_SECRET|INSTAGRAM_PROVIDER_API_KEY)s*=/);
+      expect(contents).not.toMatch(/(SUPABASE_SECRET_KEY|BACKUP_CRON_SECRET|INSTAGRAM_PROVIDER_API_KEY|INSTAGRAM_APIFY_TOKEN)s*=/);
     } finally {
       process.env = previous;
     }

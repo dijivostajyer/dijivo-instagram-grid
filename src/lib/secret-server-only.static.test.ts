@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 const ROOT = path.resolve(__dirname, "..", "..");
 const SRC = path.join(ROOT, "src");
 // Yalnız env OKUMASI sayılır (process.env.X / env.X / env["X"]); kullanıcıya gösterilen metindeki değişken ADI sayılmaz.
-const SECRET_NAMES = /(?:process\.env|\benv)\s*(?:\?\.|\.|\[\s*["'])\s*(?:SUPABASE_SECRET_KEY|SUPABASE_SERVICE_ROLE_KEY|INSTAGRAM_PROVIDER_API_KEY|BACKUP_CRON_SECRET)\b/;
+const SECRET_NAMES = /(?:process\.env|\benv)\s*(?:\?\.|\.|\[\s*["'])\s*(?:SUPABASE_SECRET_KEY|SUPABASE_SERVICE_ROLE_KEY|INSTAGRAM_PROVIDER_API_KEY|INSTAGRAM_APIFY_TOKEN|BACKUP_CRON_SECRET)\b/;
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

@@ -109,7 +109,7 @@ export default function BrandForm({
 
       if (response.status === 202 && typeof data.jobId === "string") {
         setImportWarning("Instagram bilgileri hazırlanıyor...");
-        for (let attempt = 0; attempt < 30; attempt += 1) {
+        for (let attempt = 0; attempt < 60; attempt += 1) {
           await new Promise((resolve) => window.setTimeout(resolve, 2_000));
           const statusResponse = await fetch(withBasePath(`/api/instagram/profile-import?jobId=${encodeURIComponent(data.jobId)}`), {
             headers: { Authorization: `Bearer ${session.access_token}` },
@@ -162,6 +162,7 @@ export default function BrandForm({
       importedPosts: (importedProfile?.recentPosts ?? []).filter((post) => selectedPostIds.has(post.id) && Boolean(post.thumbnailUrl)).map((post) => ({
         id: post.id,
         thumbnailUrl: post.thumbnailUrl!,
+        extraImageUrls: post.extraImageUrls,
         videoUrl: post.videoUrl,
         permalinkUrl: post.permalinkUrl,
         caption: post.caption,

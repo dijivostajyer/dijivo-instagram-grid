@@ -6,7 +6,8 @@ import { syncActiveProject } from "./brand-ops";
 import { getSupabaseBrowserClient } from "./supabase-browser";
 import type { GridProject, PersistedAppState } from "./storage";
 import type { Brand, ExistingPost, PlannedPost, Story } from "./types";
-import { isWorkspaceMediaRef, uploadWorkspaceMedia, workspaceMediaPath, workspaceMediaRefFromSignedUrl } from "./workspace-media-store";
+import { isWorkspaceMediaRef, uploadWorkspaceMedia, uploadWorkspaceMediaBlob, workspaceMediaPath, workspaceMediaRefFromSignedUrl } from "./workspace-media-store";
+import { InstagramMediaCopyError, copyInstagramMedia, isInstagramCdnUrl } from "./instagram/import-media";
 import { isInstagramPostUrl } from "./reel-media";
 import { MAX_CAROUSEL_IMAGES } from "./carousel";
 import { isProjectMonthConflict } from "./project-ops";
@@ -15,7 +16,14 @@ import { brandFingerprint, postFingerprint, type MediaMapper, type PushScope, ty
 type BrandRow = Record<string, unknown>;
 type PostRow = Record<string, unknown>;
 const stored = (value: string | undefined) => isWorkspaceMediaRef(value) ? workspaceMediaPath(value) : value ?? null;
-const ref = (value: unknown) => typeof value === "string" ? `storage:workspace-media/${value}` : undefined;
+/**
+ * DB sütunu → durum değeri. Şema (202610080002) http(s) bağlantısına da izin verir:
+ * Storage'a kopyalanamayan içe aktarılmış medya özgün bağlantısıyla saklanır ve
+ * okunurken Storage yolu sanılıp bozulmamalıdır.
+ */
+export const mediaRefFromColumn = (value: unknown) =>
+  typeof value === "string" ? (/^https?:\/\//i.test(value) ? value : `storage:workspace-media/${value}`) : undefined;
+const ref = mediaRefFromColumn;
 
 /** Carousel: DB'ye çıplak yol dizisi yazılır (sıra korunur, en fazla 9 ek fotoğraf). */
 function extraPathsForRow(urls: string[] | undefined): string[] {
@@ -45,7 +53,42 @@ function extraRefsFromRow(value: unknown): string[] | undefined {
  */
 export type WorkspaceMediaUploadCache = Map<string, Promise<string>>;
 
-async function materializeMedia(state: PersistedAppState, user: User, cache: WorkspaceMediaUploadCache): Promise<PersistedAppState> {
+/**
+ * Bu oturumda kalıcı olarak kopyalanamayan Instagram bağlantıları (süresi dolmuş, 4xx,
+ * desteklenmeyen tür/boyut). Her otomatik kayıtta yeniden indirilmeye çalışılmaz.
+ */
+const failedInstagramMedia = new Set<string>();
+
+/** Yalnız testler için: oturum içi başarısız Instagram medyası listesini temizler. */
+export function resetInstagramMediaFailures() {
+  failedInstagramMedia.clear();
+}
+
+/**
+ * İçe aktarılan Instagram CDN medyası: indirilir, doğrulanır, markanın Storage önekine
+ * kopyalanır. Başarısızlıkta görsel için özgün bağlantı korunur (kayıt bozulmaz);
+ * video için hata fırlatılır ve çağıranın kapak + permalink yedeği devreye girer.
+ */
+async function copyImportedInstagramMedia(value: string, purpose: string): Promise<string> {
+  if (failedInstagramMedia.has(value)) {
+    if (purpose.endsWith("/video")) throw new InstagramMediaCopyError("expired");
+    return value;
+  }
+  try {
+    return await copyInstagramMedia(value, purpose, { upload: uploadWorkspaceMediaBlob });
+  } catch (error) {
+    const failure = error instanceof InstagramMediaCopyError ? error : new InstagramMediaCopyError("upload");
+    if (failure.permanent) failedInstagramMedia.add(value);
+    // Bağlantı ve imza loglanmaz; yalnız amaç türü ve neden.
+    console.warn("[workspace] Instagram medyası kopyalanamadı; özgün bağlantı korunuyor", {
+      kind: purpose.split("/").pop(), reason: failure.reason, httpStatus: failure.httpStatus,
+    });
+    if (purpose.endsWith("/video")) throw failure;
+    return value;
+  }
+}
+
+export async function materializeMedia(state: PersistedAppState, user: User, cache: WorkspaceMediaUploadCache): Promise<PersistedAppState> {
   const upload = async (value: string | undefined, purpose: string): Promise<string | undefined> => {
     if (!value) return undefined;
     // Zaten kalıcı olan medya (ref veya hydrate edilmiş imzalı URL) ağ
@@ -57,10 +100,11 @@ async function materializeMedia(state: PersistedAppState, user: User, cache: Wor
     const key = `${user.id}\n${purpose.split("/")[0]}\n${value}`;
     const cached = cache.get(key);
     if (cached) return cached;
-    const pending = uploadWorkspaceMedia(value, purpose);
+    const pending = isInstagramCdnUrl(value) ? copyImportedInstagramMedia(value, purpose) : uploadWorkspaceMedia(value, purpose);
     cache.set(key, pending);
-    // Başarısız yükleme önbellekte kalmaz; sonraki kayıt yeniden dener.
-    pending.catch(() => cache.delete(key));
+    // Başarısız yükleme önbellekte kalmaz; sonraki kayıt yeniden dener. Instagram
+    // medyası özgün bağlantıyla döndüyse (kopyalanamadı) de önbellekte tutulmaz.
+    pending.then((result) => { if (result === value) cache.delete(key); }, () => cache.delete(key));
     return pending;
   };
   const brand = async (item: Brand): Promise<Brand> => ({
