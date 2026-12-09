@@ -102,9 +102,11 @@ export default function BrandForm({
         if (profile.postsCount !== undefined) setPostCount(profile.postsCount.toString());
         setShowAdvanced(true);
 
-        if (Array.isArray(warnings) && warnings.length > 0) {
-          setImportWarning(warnings.filter((warning): warning is string => typeof warning === "string").join(" "));
-        }
+        // "Hazırlanıyor" durum metni sonuç gelince kalmasın: uyarı yoksa temizlenir.
+        const messages = Array.isArray(warnings)
+          ? warnings.filter((warning): warning is string => typeof warning === "string" && warning.trim() !== "")
+          : [];
+        setImportWarning(messages.length > 0 ? messages.join(" ") : null);
       };
 
       if (response.status === 202 && typeof data.jobId === "string") {
@@ -209,9 +211,17 @@ export default function BrandForm({
             type="button"
             onClick={() => void handleInstagramImport()}
             disabled={isImporting || !instagramUrl.trim()}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
+            aria-busy={isImporting}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
           >
-            {isImporting ? "Instagram bilgileri hazırlanıyor..." : "Çek"}
+            {isImporting ? (
+              <>
+                <span aria-hidden="true" className="size-3.5 animate-spin rounded-full border-2 border-neutral-300 border-t-neutral-600 motion-reduce:animate-none" />
+                Çekiliyor…
+              </>
+            ) : (
+              "Çek"
+            )}
           </button>
         </div>
         <p className="mt-1 text-xs text-neutral-500">
