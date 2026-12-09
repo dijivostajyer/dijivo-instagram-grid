@@ -187,6 +187,13 @@ export async function hydrateState(
     else if (post.videoUrl !== undefined) delete media.videoUrl;
     if (coverImageUrl !== undefined) media.coverImageUrl = coverImageUrl;
     else if (post.coverImageUrl !== undefined) delete media.coverImageUrl;
+    if (post.extraImageUrls !== undefined) {
+      const extras = (await Promise.all(post.extraImageUrls.map((url) => resolve(url)))).filter(
+        (url): url is string => url !== undefined,
+      );
+      if (extras.length > 0) media.extraImageUrls = extras;
+      else delete media.extraImageUrls;
+    }
     return hydrated;
   };
 

@@ -518,6 +518,7 @@ export function copyPostToProjectState(
       videoUrl: sourcePost.videoUrl,
       coverImageUrl: sourcePost.coverImageUrl,
       externalUrl: sourcePost.externalUrl,
+      extraImageUrls: options.postType ? sourcePost.extraImageUrls : undefined,
     });
     let nextPosts = posts;
     if (options.pinned && (sourcePost as ExistingPost).pinned) {
@@ -549,6 +550,7 @@ export function copyPostToProjectState(
         videoUrl: sourcePost.videoUrl,
         coverImageUrl: sourcePost.coverImageUrl,
         externalUrl: sourcePost.externalUrl,
+        extraImageUrls: options.postType ? sourcePost.extraImageUrls : undefined,
       });
       const projects = allProjects.map((project) =>
         project.id === target.id

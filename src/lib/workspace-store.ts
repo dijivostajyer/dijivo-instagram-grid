@@ -8,6 +8,7 @@ import type { GridProject, PersistedAppState } from "./storage";
 import type { Brand, ExistingPost, PlannedPost, Story } from "./types";
 import { isWorkspaceMediaRef, uploadWorkspaceMedia, workspaceMediaPath, workspaceMediaRefFromSignedUrl } from "./workspace-media-store";
 import { isInstagramPostUrl } from "./reel-media";
+import { MAX_CAROUSEL_IMAGES } from "./carousel";
 import { isProjectMonthConflict } from "./project-ops";
 import { brandFingerprint, postFingerprint, type MediaMapper, type PushScope, type SyncFingerprints } from "./workspace-sync";
 
@@ -15,6 +16,24 @@ type BrandRow = Record<string, unknown>;
 type PostRow = Record<string, unknown>;
 const stored = (value: string | undefined) => isWorkspaceMediaRef(value) ? workspaceMediaPath(value) : value ?? null;
 const ref = (value: unknown) => typeof value === "string" ? `storage:workspace-media/${value}` : undefined;
+
+/** Carousel: DB'ye çıplak yol dizisi yazılır (sıra korunur, en fazla 9 ek fotoğraf). */
+function extraPathsForRow(urls: string[] | undefined): string[] {
+  return (urls ?? [])
+    .slice(0, MAX_CAROUSEL_IMAGES - 1)
+    .map((url) => stored(url))
+    .filter((path): path is string => typeof path === "string" && path.length > 0);
+}
+
+/** Carousel: DB'den okunan çıplak yollar Storage referansına çevrilir; geçersiz öğeler atlanır. Boşsa undefined. */
+function extraRefsFromRow(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const refs = value
+    .filter((item): item is string => typeof item === "string" && item.length > 0)
+    .slice(0, MAX_CAROUSEL_IMAGES - 1)
+    .map((item) => ref(item) as string);
+  return refs.length > 0 ? refs : undefined;
+}
 
 /**
  * Oturum boyunca yaşayan yükleme önbelleği: kaynak (blob / dış URL) →
@@ -69,6 +88,14 @@ async function materializeMedia(state: PersistedAppState, user: User, cache: Wor
       videoUrl,
       mediaType: videoUrl ? item.mediaType : (item.mediaType === "video" ? "image" : item.mediaType),
       coverImageUrl: await upload(item.coverImageUrl, `${brandId}/cover`),
+      // Carousel: sıra korunur (Promise.all sırayı bozmaz); üst sınır 9 ek fotoğraf.
+      ...(item.extraImageUrls?.length
+        ? {
+            extraImageUrls: await Promise.all(
+              item.extraImageUrls.slice(0, MAX_CAROUSEL_IMAGES - 1).map(async (url) => (await upload(url, `${brandId}/post`)) ?? url),
+            ),
+          }
+        : {}),
     };
   };
   const brands = await Promise.all((state.brands ?? []).map(brand));
@@ -212,7 +239,7 @@ export async function pullWorkspace(user: User): Promise<PersistedAppState | nul
   const rawPosts = (postsResult.data ?? []) as PostRow[];
   const rawStories = (storiesResult.data ?? []) as BrandRow[];
   const projects: GridProject[] = ((projectsResult.data ?? []) as BrandRow[]).map((project) => {
-    const mapPost = (row: PostRow) => ({ id: String(row.id), source: row.source as "mevcut" | "planlanan", imageUrl: ref(row.image_path) ?? "", alt: row.alt as string | undefined, aspectRatio: row.aspect_ratio as ExistingPost["aspectRatio"], postType: row.post_type as ExistingPost["postType"], caption: row.caption as string | undefined, mediaType: row.media_type as ExistingPost["mediaType"], videoUrl: ref(row.video_path), coverImageUrl: ref(row.cover_path), externalUrl: row.external_url as string | undefined, recencyIndex: row.recency_index as number, planOrder: row.plan_order as number, pinned: Boolean(row.pinned), pinnedOrder: row.pinned_order as number | undefined, gridOrder: typeof row.grid_order === "number" ? row.grid_order : undefined });
+    const mapPost = (row: PostRow) => ({ id: String(row.id), source: row.source as "mevcut" | "planlanan", imageUrl: ref(row.image_path) ?? "", alt: row.alt as string | undefined, aspectRatio: row.aspect_ratio as ExistingPost["aspectRatio"], postType: row.post_type as ExistingPost["postType"], caption: row.caption as string | undefined, mediaType: row.media_type as ExistingPost["mediaType"], videoUrl: ref(row.video_path), coverImageUrl: ref(row.cover_path), extraImageUrls: extraRefsFromRow(row.extra_image_paths), externalUrl: row.external_url as string | undefined, recencyIndex: row.recency_index as number, planOrder: row.plan_order as number, pinned: Boolean(row.pinned), pinnedOrder: row.pinned_order as number | undefined, gridOrder: typeof row.grid_order === "number" ? row.grid_order : undefined });
     const posts = rawPosts.filter((post) => post.project_id === project.id);
     const stories = rawStories.filter((story) => story.project_id === project.id).map((story) => ({ id: String(story.id), mediaType: story.media_type === "video" ? "video" as const : "image" as const, mediaUrl: ref(story.media_path) ?? "", createdAt: String(story.created_at), sortOrder: Number(story.sort_order), expiresAt: story.expires_at as string | undefined })).filter((story) => Boolean(story.mediaUrl));
     return { id: String(project.id), name: String(project.name), month: Number(project.month), year: Number(project.year), createdAt: String(project.created_at), updatedAt: String(project.updated_at), brandId: String(project.brand_id), brand: brands.find((brand) => brand.id === project.brand_id) ?? brands[0], existingPosts: posts.filter((post) => post.source === "mevcut").map(mapPost) as ExistingPost[], plannedPosts: posts.filter((post) => post.source === "planlanan").map(mapPost) as PlannedPost[], stories };
@@ -238,16 +265,38 @@ function isMissingGridOrderColumn(error: { message?: string; code?: string } | n
 
 type WorkspaceDb = NonNullable<ReturnType<typeof getSupabaseBrowserClient>>;
 
+/**
+ * `extra_image_paths` (carousel ek fotoğrafları) sütunu için aynı güvence: kod
+ * migration'dan önce yayınlansa da tüm gönderi yazımı durmaz; yalnız bu hatada
+ * sütunsuz yeniden denenir (ek fotoğraflar o zaman yalnız yerelde kalır).
+ */
+let extraImagePathsColumnMissing = false;
+
+function isMissingExtraImagePathsColumn(error: { message?: string; code?: string } | null): boolean {
+  return Boolean(error && /extra_image_paths/.test(error.message ?? "") && (error.code === "PGRST204" || error.code === "42703" || /column|schema cache/i.test(error.message ?? "")));
+}
+
 async function upsertPostRows(db: WorkspaceDb, rows: Array<Record<string, unknown>>) {
   const send = (input: Array<Record<string, unknown>>) =>
     db.from("workspace_posts").upsert(input, { onConflict: "id" }).select("id, project_id");
-  const withoutGridOrder = () => rows.map(({ grid_order: _gridOrder, ...row }) => row);
-  if (gridOrderColumnMissing) return send(withoutGridOrder());
-  const result = await send(rows);
-  if (!isMissingGridOrderColumn(result.error)) return result;
-  gridOrderColumnMissing = true;
-  console.warn("[workspace] workspace_posts.grid_order sütunu yok; migration uygulanana kadar ortak grid sırası buluta yazılmayacak.");
-  return send(withoutGridOrder());
+  const strip = () => {
+    let out = rows;
+    if (gridOrderColumnMissing) out = out.map(({ grid_order: _gridOrder, ...row }) => row);
+    if (extraImagePathsColumnMissing) out = out.map(({ extra_image_paths: _extra, ...row }) => row);
+    return out;
+  };
+  let result = await send(strip());
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (isMissingGridOrderColumn(result.error)) {
+      gridOrderColumnMissing = true;
+      console.warn("[workspace] workspace_posts.grid_order sütunu yok; migration uygulanana kadar ortak grid sırası buluta yazılmayacak.");
+    } else if (isMissingExtraImagePathsColumn(result.error)) {
+      extraImagePathsColumnMissing = true;
+      console.warn("[workspace] workspace_posts.extra_image_paths sütunu yok; migration uygulanana kadar carousel ek fotoğrafları buluta yazılmayacak.");
+    } else return result;
+    result = await send(strip());
+  }
+  return result;
 }
 
 /**
@@ -301,7 +350,7 @@ export async function pushWorkspace(
   const projects = state.projects ?? [];
   const projectRows = projects.filter((project) => inScope(only?.projectIds, project.id));
   if (projectRows.length) { const { error } = await db.from("workspace_projects").upsert(projectRows.map((p) => ({ user_id: user.id, id: p.id, brand_id: p.brandId ?? p.brand.id, name: p.name, month: p.month, year: p.year, created_at: p.createdAt, updated_at: p.updatedAt })), { onConflict: "id" }); if (error) { if (isProjectMonthConflict(error)) throw new ProjectMonthConflictError(); throw new Error(`workspace_projects yazılamadı: ${error.message}`); } }
-  const postRows = projects.flatMap((project) => [...project.existingPosts, ...project.plannedPosts].filter((post) => inScope(only?.postIds, post.id)).map((post) => ({ user_id: user.id, id: post.id, brand_id: project.brandId ?? project.brand.id, project_id: project.id, source: post.source, image_path: stored(post.imageUrl), alt: post.alt ?? null, aspect_ratio: post.aspectRatio ?? null, post_type: post.postType ?? null, caption: post.caption ?? null, recency_index: post.source === "mevcut" ? post.recencyIndex : null, plan_order: post.source === "planlanan" ? post.planOrder : null, pinned: post.source === "mevcut" ? post.pinned : false, pinned_order: post.source === "mevcut" ? post.pinnedOrder ?? null : null, media_type: post.mediaType ?? null, video_path: stored(post.videoUrl), cover_path: stored(post.coverImageUrl), external_url: post.externalUrl ?? null, grid_order: post.gridOrder ?? null })));
+  const postRows = projects.flatMap((project) => [...project.existingPosts, ...project.plannedPosts].filter((post) => inScope(only?.postIds, post.id)).map((post) => ({ user_id: user.id, id: post.id, brand_id: project.brandId ?? project.brand.id, project_id: project.id, source: post.source, image_path: stored(post.imageUrl), alt: post.alt ?? null, aspect_ratio: post.aspectRatio ?? null, post_type: post.postType ?? null, caption: post.caption ?? null, recency_index: post.source === "mevcut" ? post.recencyIndex : null, plan_order: post.source === "planlanan" ? post.planOrder : null, pinned: post.source === "mevcut" ? post.pinned : false, pinned_order: post.source === "mevcut" ? post.pinnedOrder ?? null : null, media_type: post.mediaType ?? null, video_path: stored(post.videoUrl), cover_path: stored(post.coverImageUrl), extra_image_paths: extraPathsForRow(post.extraImageUrls), external_url: post.externalUrl ?? null, grid_order: post.gridOrder ?? null })));
   if (postRows.length) {
     const { data, error } = await upsertPostRows(db, postRows);
     if (error) throw new Error(`workspace_posts yazılamadı: ${error.message}`);

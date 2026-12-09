@@ -19,6 +19,35 @@ import { detectImageMime, detectVideoMime, imageExtension, videoExtension } from
 
 const WORKSPACE_REF_PREFIX = "storage:workspace-media/";
 
+/**
+ * Paylaşım oluştururken eşzamanlı medya (indir → yükle) sayısı. Görsel başına ~1–10 MB: 6 eşzamanlı ≤ ~60 MB bellek.
+ * Videolar ≤100 MB olduğundan en çok 2 eşzamanlı (≤ ~200 MB). Ölçüm: seri 13 görsel ≈ 61 sn (staging).
+ */
+export const SHARE_IMAGE_CONCURRENCY = 6;
+export const SHARE_VIDEO_CONCURRENCY = 2;
+
+/** Aynı anda en çok `max` iş çalıştıran basit sınırlayıcı; işler çağrı sırasıyla başlar (FIFO). */
+function createLimiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const next = () => {
+    if (active >= max) return;
+    const start = queue.shift();
+    if (start) start();
+  };
+  return <T>(task: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      queue.push(() => {
+        active += 1;
+        task().then(resolve, reject).finally(() => {
+          active -= 1;
+          next();
+        });
+      });
+      next();
+    });
+}
+
 export type SnapshotRow = { token: string; version: number; created_at: string; payload: unknown; expires_at: string; revoked_at: string | null };
 
 export interface SupabaseShareDriver {
@@ -167,8 +196,9 @@ export class SupabaseShareStore implements ShareStore {
   /**
    * Data URL görselleri share-images, reel videoları ise
    * share-media (private) bucket'ına yüklenir (§9/§10).
-   * Yükseklik sıralı çalışır; hata anına kadar yüklenen
-   * path'ler `uploadedImages`/`uploadedMedia` toplanır.
+   * Yüklemeler sınırlı eşzamanlılıkla paralel çalışır (indeksler çağrı sırasıyla atanır, carousel sırası korunur);
+   * hata anına kadar yüklenen path'ler `uploadedImages`/`uploadedMedia` toplanır ve temizlik, uçuştaki
+   * tüm yüklemeler bittikten SONRA yapılır.
    */
   private async uploadDataMedia(
     input: ShareSnapshotInput,
@@ -184,46 +214,100 @@ export class SupabaseShareStore implements ShareStore {
     // Reel hücresinde kapak hem `imageUrl` hem `coverImageUrl` alanında bulunur;
     // aynı bayt iki kez yüklenmesin diye HÜCRE içinde data URL → storage eşlemesi tutulur.
     // Farklı hücreler ayrı yüklenir (her hücre kendi paylaşım nesnesidir).
-    const makeConverters = (cache: Map<string, string>) => {
-    const convertImage = async (url: string): Promise<string> => {
-      const cached = cache.get(url);
-      if (cached) return cached;
-      const image = isWorkspaceMediaShareRef(url) ? await workspaceMedia(this.driver, url, ownerId, "image") : dataImage(url);
-      if (url.startsWith("data:image/") && !image) throw new Error("Paylaşım görseli geçersiz.");
-      if (!image) return url;
-      if (image.bytes.byteLength > MAX_SHARE_IMAGE_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
-      totalImages += image.bytes.byteLength;
-      if (totalImages > MAX_SHARE_TOTAL_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
-      const path = storagePath(token, imageIndex, image.extension);
-      imageIndex += 1;
-      await this.driver.upload(path, image.bytes, image.mime);
-      uploadedImages.push(path);
-      const stored = `storage:${path}`;
-      cache.set(url, stored);
-      return stored;
+    // Her medya kendi işini (indir → yükle) bağımsız yapar; sıra hücre/alan sırasıyla çağrıldığı için
+    // yol indeksi ÇAĞRI anında (senkron) atanır, tamamlanma sırasından etkilenmez. Eşzamanlılık sınırlıdır:
+    // görseller en çok SHARE_IMAGE_CONCURRENCY, videolar en çok SHARE_VIDEO_CONCURRENCY (bellek: video ≤100 MB).
+    const limitImage = createLimiter(SHARE_IMAGE_CONCURRENCY);
+    const limitVideo = createLimiter(SHARE_VIDEO_CONCURRENCY);
+    // Hızlı hata: ilk gerçek hatadan sonra henüz BAŞLAMAMIŞ işler başlamaz ve AYNI kök hatayı taşır
+    // (uçuştakiler biter ve temizlenir); böylece fazladan indirme/yükleme olmaz, hata mesajı değişmez.
+    let failure: unknown = null;
+    const guarded = async <T>(task: () => Promise<T>): Promise<T> => {
+      if (failure !== null) throw failure;
+      try {
+        return await task();
+      } catch (error) {
+        if (failure === null) failure = error;
+        throw error;
+      }
     };
-    const convertVideo = async (url: string): Promise<string> => {
+    const imageLimit = <T>(task: () => Promise<T>) => limitImage(() => guarded(task));
+    const videoLimit = <T>(task: () => Promise<T>) => limitVideo(() => guarded(task));
+    const makeConverters = (cache: Map<string, Promise<string>>) => {
+    const convertImage = (url: string): Promise<string> => {
       const cached = cache.get(url);
       if (cached) return cached;
-      const video = isWorkspaceMediaShareRef(url) ? await workspaceMedia(this.driver, url, ownerId, "video") : dataVideo(url);
-      if (url.startsWith("data:video/") && !video) throw new Error("Paylaşım videosu geçersiz.");
-      if (!video) return url;
-      if (video.bytes.byteLength > MAX_SHARE_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
-      totalVideos += video.bytes.byteLength;
-      if (totalVideos > MAX_SHARE_TOTAL_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
-      const path = mediaStoragePath(token, mediaIndex, video.extension);
+      const isRef = isWorkspaceMediaShareRef(url);
+      const isData = url.startsWith("data:image/");
+      if (!isRef && !isData) return Promise.resolve(url);
+      const index = imageIndex;
+      imageIndex += 1;
+      const work = imageLimit(async () => {
+        const image = isRef ? await workspaceMedia(this.driver, url, ownerId, "image") : dataImage(url);
+        if (!image) throw new Error("Paylaşım görseli geçersiz.");
+        if (image.bytes.byteLength > MAX_SHARE_IMAGE_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
+        totalImages += image.bytes.byteLength;
+        if (totalImages > MAX_SHARE_TOTAL_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
+        const path = storagePath(token, index, image.extension);
+        await this.driver.upload(path, image.bytes, image.mime);
+        uploadedImages.push(path);
+        return `storage:${path}`;
+      });
+      cache.set(url, work);
+      return work;
+    };
+    const convertVideo = (url: string): Promise<string> => {
+      const cached = cache.get(url);
+      if (cached) return cached;
+      const isRef = isWorkspaceMediaShareRef(url);
+      const isData = url.startsWith("data:video/");
+      if (!isRef && !isData) return Promise.resolve(url);
+      const index = mediaIndex;
       mediaIndex += 1;
-      await this.driver.uploadMedia(path, video.bytes, video.mime);
-      uploadedMedia.push(path);
-      const stored = `storage:${path}`;
-      cache.set(url, stored);
-      return stored;
+      const work = videoLimit(async () => {
+        const video = isRef ? await workspaceMedia(this.driver, url, ownerId, "video") : dataVideo(url);
+        if (!video) throw new Error("Paylaşım videosu geçersiz.");
+        if (video.bytes.byteLength > MAX_SHARE_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
+        totalVideos += video.bytes.byteLength;
+        if (totalVideos > MAX_SHARE_TOTAL_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
+        const path = mediaStoragePath(token, index, video.extension);
+        await this.driver.uploadMedia(path, video.bytes, video.mime);
+        uploadedMedia.push(path);
+        return `storage:${path}`;
+      });
+      cache.set(url, work);
+      return work;
     };
     return { convertImage, convertVideo };
     };
+    // Faz 1: tüm dönüştürmeleri ESKİ SERİ SIRAYLA başlat (indeksler sabit), bekleme sınırlı eşzamanlılıkla paralel.
+    const cellConverters = input.cells.map(() => makeConverters(new Map<string, Promise<string>>()));
+    const brandConverters = makeConverters(new Map<string, Promise<string>>());
+    const storyConverters = (input.stories ?? []).map(() => makeConverters(new Map<string, Promise<string>>()));
+    const pending: Promise<unknown>[] = [];
+    const start = (promise: Promise<string>) => { promise.catch(() => undefined); pending.push(promise); };
+    try {
+      input.cells.forEach((cell, i) => {
+        const { convertImage, convertVideo } = cellConverters[i];
+        if (cell.videoUrl) start(convertVideo(cell.videoUrl));
+        if (cell.coverImageUrl) start(convertImage(cell.coverImageUrl));
+        const gridImageIsVideo = cell.videoUrl !== undefined && cell.imageUrl === cell.videoUrl;
+        if (!gridImageIsVideo) start(convertImage(cell.imageUrl));
+        for (const extra of cell.extraImageUrls ?? []) start(convertImage(extra));
+      });
+      for (const highlight of input.brand.highlights ?? []) if (highlight.imageUrl) start(brandConverters.convertImage(highlight.imageUrl));
+      (input.stories ?? []).forEach((story, i) => {
+        start(story.mediaType === "video" ? storyConverters[i].convertVideo(story.mediaUrl) : storyConverters[i].convertImage(story.mediaUrl));
+      });
+      if (input.brand.profileImageUrl) start(brandConverters.convertImage(input.brand.profileImageUrl));
+    } finally {
+      // Hata olsa da uçuştaki yüklemeler bitmeden temizliğe geçilmez (yarım/yetim nesne kalmasın).
+      await Promise.allSettled(pending);
+    }
+    // Faz 2: sonuçlar önbellekte hazır; ilk hata (eski seri sıradaki ilk hata) aynı sırayla fırlatılır.
     const cells = [];
-    for (const cell of input.cells) {
-      const { convertImage, convertVideo } = makeConverters(new Map<string, string>());
+    for (const [i, cell] of input.cells.entries()) {
+      const { convertImage, convertVideo } = cellConverters[i];
       const videoUrl = cell.videoUrl ? await convertVideo(cell.videoUrl) : undefined;
       const coverImageUrl = cell.coverImageUrl ? await convertImage(cell.coverImageUrl) : undefined;
       // Kapaksız reel'in grid görseli video nesnesinin kendisi olabilir; paylaşımda
@@ -231,16 +315,17 @@ export class SupabaseShareStore implements ShareStore {
       const gridImageIsVideo = cell.videoUrl !== undefined && cell.imageUrl === cell.videoUrl;
       if (gridImageIsVideo && !coverImageUrl) throw new Error("Reel için kapak görseli gerekli; gönderiye bir kapak yükleyin.");
       const imageUrl = gridImageIsVideo ? coverImageUrl! : await convertImage(cell.imageUrl);
-      cells.push({ ...cell, imageUrl, videoUrl, coverImageUrl });
+      const extraImageUrls: string[] = [];
+      for (const extra of cell.extraImageUrls ?? []) extraImageUrls.push(await convertImage(extra));
+      cells.push({ ...cell, imageUrl, videoUrl, coverImageUrl, ...(extraImageUrls.length ? { extraImageUrls } : {}) });
     }
-    const brandConverters = makeConverters(new Map<string, string>());
     const highlights = [];
     for (const highlight of input.brand.highlights ?? []) {
       highlights.push({ ...highlight, imageUrl: highlight.imageUrl ? await brandConverters.convertImage(highlight.imageUrl) : undefined });
     }
     const stories = [];
-    for (const story of input.stories ?? []) {
-      const { convertImage, convertVideo } = makeConverters(new Map<string, string>());
+    for (const [i, story] of (input.stories ?? []).entries()) {
+      const { convertImage, convertVideo } = storyConverters[i];
       stories.push({ ...story, mediaUrl: story.mediaType === "video" ? await convertVideo(story.mediaUrl) : await convertImage(story.mediaUrl) });
     }
     return {
@@ -278,6 +363,7 @@ export class SupabaseShareStore implements ShareStore {
         imageUrl: await resolveImage(cell.imageUrl),
         videoUrl: await resolveVideo(cell.videoUrl),
         coverImageUrl: cell.coverImageUrl === undefined ? undefined : await resolveImage(cell.coverImageUrl),
+        ...(cell.extraImageUrls?.length ? { extraImageUrls: await Promise.all(cell.extraImageUrls.map((extra) => resolveImage(extra))) } : {}),
       }))),
       ...(snapshot.stories
         ? {

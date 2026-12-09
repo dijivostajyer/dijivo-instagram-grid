@@ -16,6 +16,7 @@ import ExistingPostList from "@/components/ExistingPostList";
 import ExportWorkspace from "@/components/ExportWorkspace";
 import FeedbackCenter, { type FeedbackTargetLink } from "@/components/FeedbackCenter";
 import { createVideoPoster } from "@/lib/validators";
+import { appendGalleryImages, removeGalleryImage } from "@/lib/carousel";
 import { createHttpFeedbackCenterSource } from "@/lib/feedback-center-client";
 import { createHttpBackupSource } from "@/lib/backup/client";
 import { consumeRestoreNotice } from "@/lib/backup/restore-sync";
@@ -389,6 +390,30 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
         ),
       );
     }
+  }
+
+  // Carousel: ek fotoğrafları kalıcılaştırıp gönderinin galerisine ekler.
+  async function handleAddCarouselImages(urls: string[]) {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target || urls.length === 0) return;
+    for (const url of urls) await persistUpload(url);
+    const extras = appendGalleryImages(target, urls);
+    const apply = <T extends { id: string }>(posts: T[]): T[] =>
+      posts.map((post) => (post.id === target.id ? { ...post, extraImageUrls: extras } : post));
+    if (selectedExisting) setExistingPosts((posts) => apply(posts));
+    else setPlannedPosts((posts) => apply(posts));
+  }
+
+  // Carousel: galeriden fotoğraf çıkarır (ilk fotoğraf çıkarsa sıradaki ana görsel olur).
+  async function handleRemoveCarouselImage(index: number) {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target) return;
+    const next = removeGalleryImage(target, index);
+    if (!next) return;
+    const apply = <T extends { id: string }>(posts: T[]): T[] =>
+      posts.map((post) => (post.id === target.id ? { ...post, imageUrl: next.imageUrl, extraImageUrls: next.extraImageUrls } : post));
+    if (selectedExisting) setExistingPosts((posts) => apply(posts));
+    else setPlannedPosts((posts) => apply(posts));
   }
 
   // §16: gönderiyi başka bir aylık plana (aynı veya başka marka) kopyalar.
@@ -1034,6 +1059,8 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                 : undefined
           }
           onChangeImage={handleChangePostImage}
+          onAddCarouselImages={handleAddCarouselImages}
+          onRemoveCarouselImage={handleRemoveCarouselImage}
           onRemoveVideo={handleRemovePostVideo}
           onRemoveCover={handleRemovePostCover}
           onChangeVideo={handleChangePostVideo}

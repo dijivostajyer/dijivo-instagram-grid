@@ -9,6 +9,7 @@ import {
   buildFileName,
   buildJpgBytes,
   buildPdfBytes,
+  buildPostsOnlyFileName,
   getExportAvailability,
   slugify,
 } from "@/lib/export";
@@ -59,20 +60,27 @@ export default function ExportPanel({
       error: undefined,
       done: false,
     },
+    {
+      key: "jpg-posts",
+      fileName: buildPostsOnlyFileName(brand),
+      loading: false,
+      error: undefined,
+      done: false,
+    },
   ]);
   const busyRef = useRef(false);
 
   const startExport = useCallback(
-    async (suffix: "pdf" | "jpg") => {
+    async (key: "pdf" | "jpg" | "jpg-posts") => {
       if (busyRef.current) return;
-      busyRef.current = true;
-
-      const step = steps.find((s) => s.key === suffix);
+      const step = steps.find((s) => s.key === key);
       if (!step) return;
+      busyRef.current = true;
+      const suffix: "pdf" | "jpg" = key === "pdf" ? "pdf" : "jpg";
 
       setSteps((prev) =>
         prev.map((s) =>
-          s.key === suffix
+          s.key === key
             ? { ...s, loading: true, error: undefined, done: false }
             : s,
         ),
@@ -84,7 +92,7 @@ export default function ExportPanel({
         const bytes =
           suffix === "pdf"
             ? await buildPdfBytes(brand, data.result, data.images)
-            : await buildJpgBytes(brand, data.result, data.images);
+            : await buildJpgBytes(brand, data.result, data.images, { includeProfile: key === "jpg" });
 
         if (!bytes || bytes.length === 0) {
           throw new Error("Dışaktarım dosyası oluşturulamadı.");
@@ -94,12 +102,12 @@ export default function ExportPanel({
           type: suffix === "pdf" ? "application/pdf" : "image/jpeg",
         });
 
-        const fileName = buildFileName(brand, suffix);
+        const fileName = key === "jpg-posts" ? buildPostsOnlyFileName(brand) : buildFileName(brand, suffix);
         await download(fileName, blob);
 
         setSteps((prev) =>
           prev.map((s) =>
-            s.key === suffix ? { ...s, loading: false, done: true } : s,
+            s.key === key ? { ...s, loading: false, done: true } : s,
           ),
         );
       } catch (error) {
@@ -109,7 +117,7 @@ export default function ExportPanel({
             : "Dışa aktarım başarısız oldu.";
         setSteps((prev) =>
           prev.map((s) =>
-            s.key === suffix
+            s.key === key
               ? { ...s, loading: false, error: message, done: false }
               : s,
           ),
@@ -149,6 +157,15 @@ export default function ExportPanel({
         >
           <ArrowDownTrayIcon className="h-4 w-4" />
           JPG İndir
+        </button>
+        <button
+          type="button"
+          onClick={() => void startExport("jpg-posts")}
+          disabled={!canExport || !availability.enabled}
+          className="col-span-2 inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-black/10 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <ArrowDownTrayIcon className="h-4 w-4" />
+          Sadece Gönderiler (JPG)
         </button>
       </div>
 

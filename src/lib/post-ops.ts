@@ -103,6 +103,8 @@ export function addExistingPost(
     coverImageUrl?: string;
     /** Oynatıcı yoksa açılacak Instagram Reel permalink'i. */
     externalUrl?: string;
+    /** Carousel ek fotoğrafları (ana görselden sonra, sıralı). */
+    extraImageUrls?: string[];
   },
 ): { posts: ExistingPost[]; post: ExistingPost } {
   const maxRecency = posts.reduce((m, p) => Math.max(m, p.recencyIndex), -1);
@@ -120,6 +122,7 @@ export function addExistingPost(
       videoUrl: input.videoUrl,
       coverImageUrl: input.coverImageUrl,
       externalUrl: input.externalUrl,
+      ...(input.extraImageUrls?.length ? { extraImageUrls: [...input.extraImageUrls] } : {}),
       recencyIndex: 0,
       pinned: false,
     };
@@ -137,6 +140,7 @@ export function addExistingPost(
     videoUrl: input.videoUrl,
     coverImageUrl: input.coverImageUrl,
     externalUrl: input.externalUrl,
+    ...(input.extraImageUrls?.length ? { extraImageUrls: [...input.extraImageUrls] } : {}),
     recencyIndex: maxRecency + 1,
     pinned: false,
   };
@@ -171,6 +175,8 @@ export function addPlannedPost(
     coverImageUrl?: string;
     /** Oynatıcı yoksa açılacak Instagram Reel permalink'i. */
     externalUrl?: string;
+    /** Carousel ek fotoğrafları (ana görselden sonra, sıralı). */
+    extraImageUrls?: string[];
   },
 ): { posts: PlannedPost[]; post: PlannedPost } {
   const shifted = posts.map((p) => ({ ...p, planOrder: p.planOrder + 1 }));
@@ -186,6 +192,7 @@ export function addPlannedPost(
     videoUrl: input.videoUrl,
     coverImageUrl: input.coverImageUrl,
     externalUrl: input.externalUrl,
+    ...(input.extraImageUrls?.length ? { extraImageUrls: [...input.extraImageUrls] } : {}),
     planOrder: 0,
   };
   return { posts: [post, ...shifted], post };

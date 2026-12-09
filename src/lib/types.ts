@@ -70,6 +70,11 @@ export interface Post {
   id: string;
   /** Görselin URL'si */
   imageUrl: string;
+  /**
+   * Carousel: `imageUrl`'den sonra gelen ek fotoğraflar (sıralı). Tanımsız/boş =
+   * tek fotoğraf (eski kayıtlar değişmez). Grid'de yine tek hücre sayılır.
+   */
+  extraImageUrls?: string[];
   /** Erişilebilirlik için alternatif metin */
   alt?: string;
   /** Instagram 1:1 kırpmadan önceki görsel oranı */

@@ -259,6 +259,13 @@ export async function prepareShareInput(
     return uploaded ?? toDataUrl(media);
   };
 
+  /** Carousel ek fotoğrafları: sıra korunur (sırayla çözülür). */
+  const materializeAll = async (urls: string[]): Promise<string[]> => {
+    const out: string[] = [];
+    for (const url of urls) out.push((await materialize(url, "image")) ?? url);
+    return out;
+  };
+
   const input = shareInputFromGrid(brand, result, {
     stories: options.stories,
     brandId: options.brandId,
@@ -288,6 +295,11 @@ export async function prepareShareInput(
             cell.imageUrl,
           videoUrl: await materialize(cell.videoUrl, "video"),
           coverImageUrl,
+          ...(cell.extraImageUrls?.length
+            ? {
+                extraImageUrls: await materializeAll(cell.extraImageUrls),
+              }
+            : {}),
         };
       }),
     ),

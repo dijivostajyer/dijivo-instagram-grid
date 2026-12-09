@@ -2,6 +2,8 @@
 
 import CaptionText from "./CaptionText";
 import ReelVideoWithCover from "./ReelVideoWithCover";
+import CarouselViewer from "./CarouselViewer";
+import { postGallery } from "@/lib/carousel";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookmarkIcon,
@@ -150,14 +152,7 @@ export default function SharePostModal({
               onVideoError={() => setVideoFailed(true)}
             />
           ) : (
-            <div className="relative flex w-full items-center justify-center bg-neutral-100">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={post.imageUrl}
-                alt={title}
-                className="block h-auto max-h-[80vh] w-full object-contain"
-              />
-            </div>
+            <CarouselViewer key={post.id} images={postGallery(post)} alt={title} />
           )}
 
           {/* Yan panel: Instagram benzeri ikonlar + caption */}
@@ -183,8 +178,6 @@ export default function SharePostModal({
               <span className="font-semibold">{brand.username}</span>{" "}
               <CaptionText caption={caption} />
             </p>
-            {/* §19: carousel ileride multi-image genişletilebilir;
-                bu fazda tek görsel + caption ile açılır. */}
             {post.postType === "carousel" ? (
               <span
                 className={`inline-flex w-fit items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium ${dark ? "bg-neutral-800 text-neutral-300" : "bg-neutral-100 text-neutral-600"}`}

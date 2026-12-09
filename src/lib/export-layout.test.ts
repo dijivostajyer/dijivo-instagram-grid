@@ -6,6 +6,7 @@ import {
   A4_H,
   A4_W,
   buildJpgBytes,
+  calculateJpgLayout,
   buildPdfBytes,
   calculateCoverCrop,
   calculateExportCellRects,
@@ -168,7 +169,7 @@ describe("PDF / JPG üretimi", () => {
     expect(height).toBeCloseTo(A4_H, 2);
   });
 
-  it("JPG: sayfalar alt alta, 300 DPI, JPEG binary", async () => {
+  it("JPG: tek parça (sayfa bölünmesiz), 300 DPI genişlik, JPEG binary", async () => {
     const createElement = document.createElement.bind(document);
     let canvas: HTMLCanvasElement | null = null;
     vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
@@ -180,6 +181,20 @@ describe("PDF / JPG üretimi", () => {
     expect(Array.from(bytes.slice(0, 3))).toEqual([0xff, 0xd8, 0xff]);
     expect(blobTypes).toEqual(["image/jpeg"]);
     expect(canvas!.width).toBe(Math.round(A4_W * EXPORT_SCALE));
-    expect(canvas!.height).toBe(Math.round(A4_H * EXPORT_SCALE * 2));
+    const jpg = calculateJpgLayout(mixed, brand, { includeProfile: true });
+    expect(canvas!.height).toBe(Math.round(jpg.height * EXPORT_SCALE));
+    // 10 hücre / 3 kolon = 4 satır; profil başlığı tek sefer (tek avatar dairesi).
+    expect(jpg.rects).toHaveLength(10);
+    expect(calls.filter((call) => call.name === "arc" && (call.args[2] as number) === 42)).toHaveLength(1);
+  });
+
+  it("JPG (sadece gönderiler): profil çizimi yok, başlık metni yok", async () => {
+    calls.length = 0;
+    const bytes = await buildJpgBytes(brand, { cells: mixed, pinnedCount: 0 } as never, images, { includeProfile: false });
+    expect(Array.from(bytes.slice(0, 3))).toEqual([0xff, 0xd8, 0xff]);
+    const texts = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(texts).not.toContain("Dijivo Demo");
+    expect(texts).not.toContain("@dijivo");
+    expect(calls.filter((call) => call.name === "arc" && (call.args[2] as number) === 42)).toHaveLength(0);
   });
 });

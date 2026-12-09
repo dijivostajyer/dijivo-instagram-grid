@@ -112,6 +112,9 @@ export function postFingerprint(post: ExistingPost | PlannedPost, projectId: str
     post.caption ?? null, post.mediaType ?? null, media(canonical, post.videoUrl), media(canonical, post.coverImageUrl),
     post.externalUrl ?? null, "recencyIndex" in post ? post.recencyIndex : null, "planOrder" in post ? post.planOrder : null,
     "pinned" in post ? post.pinned : null, "pinnedOrder" in post ? post.pinnedOrder ?? null : null, post.gridOrder ?? null,
+    // Carousel ek fotoğrafları (sıra dahil). Alan yoksa parmak izi eski kayıtlarla aynı kalmaz,
+    // bu yüzden yalnız ek fotoğraf varken eklenir: tek fotoğraflı gönderilerin parmak izi DEĞİŞMEZ.
+    ...(post.extraImageUrls?.length ? [post.extraImageUrls.map((url) => media(canonical, url))] : []),
   ]));
 }
 

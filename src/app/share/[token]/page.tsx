@@ -80,6 +80,7 @@ function gridResultFromSnapshot(
     videoUrl?: string;
     coverImageUrl?: string;
     externalUrl?: string;
+    extraImageUrls?: string[];
   }>,
 ): GridResult {
   const ordered = [...cells].sort((a, b) => a.position - b.position);
@@ -104,6 +105,7 @@ function gridResultFromSnapshot(
               videoUrl: cell.videoUrl,
               coverImageUrl: cell.coverImageUrl,
               externalUrl: cell.externalUrl,
+              extraImageUrls: cell.extraImageUrls,
             }
           : {
               id: cell.id,
@@ -117,6 +119,7 @@ function gridResultFromSnapshot(
               videoUrl: cell.videoUrl,
               coverImageUrl: cell.coverImageUrl,
               externalUrl: cell.externalUrl,
+              extraImageUrls: cell.extraImageUrls,
             },
     })),
     rowCount: Math.ceil(ordered.length / 3),

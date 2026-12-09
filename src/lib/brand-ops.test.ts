@@ -362,6 +362,23 @@ describe("gönderi kopyalama (§16/§21)", () => {
     expect(source.existingPosts[0].caption).toBe("Merhaba dünya");
   });
 
+  it("carousel kopya: ek fotoğraflar sırayla taşınır, kaynak dizi paylaşılmaz; tek fotoğraflıda alan oluşmaz", () => {
+    const { state, projectA, projectB } = crossBrandState();
+    const extras = ["https://cdn.example.com/2.jpg", "https://cdn.example.com/3.jpg"];
+    const carousel: ExistingPost = { ...existingPost("car-a", "Carousel"), postType: "carousel", extraImageUrls: extras };
+    let next = withExistingPost(state, projectA.id, carousel);
+    next = withExistingPost(next, projectA.id, existingPost("single-a", "Tek"));
+    const copied = copyPostToProjectState(next, "car-a", projectB.id, ALL_OPTIONS);
+    if ("error" in copied) throw new Error("beklenmeyen hata");
+    const copy = projectFor(copied.state, projectB.id).existingPosts[0];
+    expect(copy.extraImageUrls).toEqual(extras);
+    expect(copy.extraImageUrls).not.toBe(extras);
+    const single = copyPostToProjectState(copied.state, "single-a", projectB.id, ALL_OPTIONS);
+    if ("error" in single) throw new Error("beklenmeyen hata");
+    const singleCopy = projectFor(single.state, projectB.id).existingPosts.find((p) => p.caption === "Tek")!;
+    expect("extraImageUrls" in singleCopy).toBe(false);
+  });
+
   it("reel kopya: mediaType/video/cover alanlarını yeni kimlikle taşır; kaynak değişmez (§20/§22)", () => {
     const { state, projectA, projectB } = crossBrandState();
     const reel: ExistingPost = {

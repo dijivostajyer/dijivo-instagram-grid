@@ -2,6 +2,8 @@
 
 import CaptionText from "./CaptionText";
 import ReelVideoWithCover from "./ReelVideoWithCover";
+import CarouselViewer from "./CarouselViewer";
+import { MAX_CAROUSEL_IMAGES, postGallery } from "@/lib/carousel";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   BookmarkIcon,
@@ -62,6 +64,8 @@ export default function PostModal({
   onMovePinned,
   onDelete,
   onChangeImage,
+  onAddCarouselImages,
+  onRemoveCarouselImage,
   onChangeVideo,
   onChangeCover,
   onRemoveVideo,
@@ -83,6 +87,10 @@ export default function PostModal({
   onMovePinned?: (direction: -1 | 1) => void;
   onDelete?: () => void;
   onChangeImage: (url: string) => Promise<void>;
+  /** Carousel: ek fotoğraflar ekler (toplam en fazla MAX_CAROUSEL_IMAGES). */
+  onAddCarouselImages?: (urls: string[]) => Promise<void>;
+  /** Carousel: galeriden `index`. fotoğrafı çıkarır (en az 1 fotoğraf kalır). */
+  onRemoveCarouselImage?: (index: number) => Promise<void>;
   /** §7: Reel videosu değiştir (GridManager video-store'a kalıcılaştırır). */
   onChangeVideo?: (url: string) => Promise<void>;
   /** §7: Reel kapak görseli değiştir. */
@@ -251,6 +259,39 @@ export default function PostModal({
     }
   }
 
+  const carouselInputRef = useRef<HTMLInputElement>(null);
+  const gallery = postGallery(post);
+  const showCarouselTools = post.postType === "carousel" && !isReel && Boolean(onAddCarouselImages);
+
+  async function handleCarouselAdd(files: FileList | null) {
+    if (!files?.length || !onAddCarouselImages) return;
+    setImageError(null);
+    setImageBusy(true);
+    try {
+      const room = MAX_CAROUSEL_IMAGES - gallery.length;
+      if (room <= 0) throw new Error(`Bir carousel en fazla ${MAX_CAROUSEL_IMAGES} fotoğraf alabilir.`);
+      const urls: string[] = [];
+      for (const file of Array.from(files).slice(0, room)) urls.push((await loadImageFile(file)).url);
+      await onAddCarouselImages(urls);
+      if (files.length > room) setImageError(`Yalnızca ${room} fotoğraf eklendi; üst sınır ${MAX_CAROUSEL_IMAGES}.`);
+    } catch (e) {
+      setImageError(e instanceof Error ? e.message : "Fotoğraflar eklenemedi.");
+    } finally {
+      setImageBusy(false);
+      if (carouselInputRef.current) carouselInputRef.current.value = "";
+    }
+  }
+
+  async function handleCarouselRemove(index: number) {
+    if (!onRemoveCarouselImage) return;
+    setImageError(null);
+    try {
+      await onRemoveCarouselImage(index);
+    } catch (e) {
+      setImageError(e instanceof Error ? e.message : "Fotoğraf kaldırılamadı.");
+    }
+  }
+
   function handleCopy(event: FormEvent) {
     event.preventDefault();
     if (!copyTarget) return;
@@ -347,12 +388,11 @@ export default function PostModal({
               onVideoError={() => setVideoFailed(true)}
             />
           ) : (
-            <div className="relative flex w-full items-center justify-center bg-neutral-100">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={post.imageUrl}
+            <div className="relative w-full">
+              <CarouselViewer
+                key={post.id}
+                images={post.postType === "carousel" ? postGallery(post) : [post.imageUrl]}
                 alt={title}
-                className="block h-auto max-h-[80vh] w-full object-contain"
               />
               {post.postType === "reel" ? (
                 <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-black/60 px-3 py-2 text-xs font-medium text-white">
@@ -496,6 +536,27 @@ export default function PostModal({
                       />
                     </>
                   )}
+                  {showCarouselTools ? (
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        onClick={() => carouselInputRef.current?.click()}
+                        disabled={imageBusy || gallery.length >= MAX_CAROUSEL_IMAGES}
+                        className="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
+                      >
+                        Fotoğraf ekle ({gallery.length}/{MAX_CAROUSEL_IMAGES})
+                      </button>
+                      <input
+                        ref={carouselInputRef}
+                        type="file"
+                        multiple
+                        accept="image/jpeg,image/png,image/webp"
+                        aria-label="Carousel fotoğrafları ekle"
+                        className="hidden"
+                        onChange={(event: ChangeEvent<HTMLInputElement>) => void handleCarouselAdd(event.target.files)}
+                      />
+                    </div>
+                  ) : null}
                   {mediaNotice ? (
                     <p role="status" className="mt-1 text-xs text-amber-700">
                       {mediaNotice}
@@ -514,6 +575,25 @@ export default function PostModal({
                 </div>
               </div>
             </div>
+
+            {showCarouselTools && gallery.length > 1 ? (
+              <ul className="flex flex-wrap gap-2" aria-label="Carousel fotoğrafları">
+                {gallery.map((url, i) => (
+                  <li key={`${i}-${url}`} className="relative size-14 overflow-hidden rounded-lg bg-neutral-100 outline-1 -outline-offset-1 outline-black/10">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={url} alt={`Fotoğraf ${i + 1}`} className="size-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => void handleCarouselRemove(i)}
+                      aria-label={`${i + 1}. fotoğrafı kaldır`}
+                      className="absolute right-0.5 top-0.5 grid size-5 place-items-center rounded-full bg-black/65 text-xs leading-none text-white hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-sky-600"
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
 
             {/* İçerik türü */}
             <div>

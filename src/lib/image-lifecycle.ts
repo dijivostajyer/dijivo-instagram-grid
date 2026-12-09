@@ -12,8 +12,8 @@ function imageUrls(state: PersistedAppState): string[] {
     ...(brand.highlights ?? []).map((highlight) => highlight.imageUrl),
     // Reel kapağı ve videosu da state'ten çıkınca (değiştir/kaldır/sil)
     // geçici URL'leri serbest bırakılır ve IndexedDB Blob'ları temizlenir.
-    ...existingPosts.flatMap((post) => [post.imageUrl, post.coverImageUrl, post.videoUrl]),
-    ...plannedPosts.flatMap((post) => [post.imageUrl, post.coverImageUrl, post.videoUrl]),
+    ...existingPosts.flatMap((post) => [post.imageUrl, post.coverImageUrl, post.videoUrl, ...(post.extraImageUrls ?? [])]),
+    ...plannedPosts.flatMap((post) => [post.imageUrl, post.coverImageUrl, post.videoUrl, ...(post.extraImageUrls ?? [])]),
   ];
   return [
     ...collect(state.brand, state.existingPosts, state.plannedPosts),
