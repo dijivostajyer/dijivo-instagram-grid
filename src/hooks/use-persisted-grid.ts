@@ -39,13 +39,53 @@ import {
   getDefaultAppState,
   selectBrandState,
   selectProjectState,
+  removeBrandState,
+  resolveProjectMonthConflicts,
   syncActiveProject,
   updateBrandState,
 } from "../lib/brand-ops";
 import type { NewBrandInput, PostCopyOptions } from "../lib/brand-ops";
+import { duplicateMonthMessage } from "../lib/project-ops";
 import { getSupabaseBrowserClient } from "../lib/supabase-browser";
-import { pullWorkspace, pushWorkspace, reconcileWorkspaceState } from "../lib/workspace-store";
-import { isWorkspaceMediaRef, resolveWorkspaceMedia } from "../lib/workspace-media-store";
+import { ProjectMonthConflictError, pullWorkspace, pushWorkspace, reconcileWorkspaceState, type WorkspaceMediaUploadCache } from "../lib/workspace-store";
+import {
+  duplicateWorkspaceMedia,
+  isWorkspaceMediaRef,
+  resolveWorkspaceMedia,
+  toWorkspaceMediaRef,
+  uploadWorkspaceMedia,
+  workspaceMediaPath,
+} from "../lib/workspace-media-store";
+import {
+  addStoryToProject,
+  createStoryId,
+  isStoryMediaReferenced,
+  removeStoryFromProject,
+  replaceStoryMedia,
+} from "../lib/story-ops";
+import { withBasePath } from "../lib/base-path";
+import { onMediaUploadRetryRequested } from "../lib/media-upload-state";
+import {
+  changedEntities,
+  computeRemovedIds,
+  fingerprintState,
+  idsOfFingerprints,
+  readBaseline,
+  readSyncClean,
+  shouldTrustRemote,
+  workspaceSignature,
+  writeBaseline,
+  writeSyncClean,
+  EMPTY_SYNCED_IDS,
+  type SyncFingerprints,
+} from "../lib/workspace-sync";
+import {
+  RESTORED_ELSEWHERE_MESSAGE,
+  markRestoreNotice,
+  readLocalEpoch,
+  readRemoteRestoreEpoch,
+  writeLocalEpoch,
+} from "../lib/backup/restore-sync";
 
 /**
  * §16/§2: tip tanımıları saf geçiş modülünde (brand-ops) yaşar;
@@ -54,6 +94,17 @@ import { isWorkspaceMediaRef, resolveWorkspaceMedia } from "../lib/workspace-med
  */
 export type { PostCopyOptions, NewBrandInput } from "../lib/brand-ops";
 export { getDefaultAppState };
+
+const WORKSPACE_REFRESH_INTERVAL_MS = 30_000;
+/** İki uzak çekim arasındaki en kısa süre (odak/görünürlük olaylarının birleştirilmesi için). */
+const MIN_REFRESH_GAP_MS = 10_000;
+
+/** Kullanıcı bir metin alanında yazıyorsa uzak durum uygulanmaz (imleç/taslak korunur). */
+function isEditingText(): boolean {
+  const element = document.activeElement;
+  if (!(element instanceof HTMLElement)) return false;
+  return element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement || element.isContentEditable;
+}
 
 function getBrowserStorage(): StorageLike | null {
   try {
@@ -136,6 +187,13 @@ export async function hydrateState(
     else if (post.videoUrl !== undefined) delete media.videoUrl;
     if (coverImageUrl !== undefined) media.coverImageUrl = coverImageUrl;
     else if (post.coverImageUrl !== undefined) delete media.coverImageUrl;
+    if (post.extraImageUrls !== undefined) {
+      const extras = (await Promise.all(post.extraImageUrls.map((url) => resolve(url)))).filter(
+        (url): url is string => url !== undefined,
+      );
+      if (extras.length > 0) media.extraImageUrls = extras;
+      else delete media.extraImageUrls;
+    }
     return hydrated;
   };
 
@@ -160,6 +218,10 @@ export async function hydrateState(
     plannedPosts: (await Promise.all(project.plannedPosts.map((post) => hydratePost(post)))).filter(
       (post): post is PlannedPost => post !== null,
     ),
+    stories: await Promise.all((project.stories ?? []).map(async (story) => ({
+      ...story,
+      mediaUrl: (await resolve(story.mediaUrl)) ?? story.mediaUrl,
+    }))),
   })));
   const hydrated = {
     version: STORAGE_VERSION,
@@ -182,6 +244,10 @@ export interface PersistedGrid {
   ready: boolean;
   /** Uzak workspace yazımı başarısız olursa kullanıcıya gösterilecek hata. */
   syncError: string | null;
+  /** Bekleyen bulut yazımı kalmadığında artan sayaç (takvim gibi buluta bağımlı okumaları yeniden denemek için). */
+  syncSettledTick: number;
+  /** Şu an kuyrukta/yolda bulut yazımı var mı? */
+  isCloudSyncPending: () => boolean;
   /** Marka kayıt defteri (tüm markalar). */
   brands: Brand[];
   /** Aktif marka kimliği; boşsa henüz marka yoktur (onboarding). */
@@ -204,6 +270,14 @@ export interface PersistedGrid {
   persistVideoUpload: (objectUrl: string) => Promise<void>;
   /** Kalıcı veriyi siler ve temiz workspace'a (onboarding) döner. */
   resetToDefaults: () => Promise<void>;
+  deleteBrand: (id: string) => Promise<void>;
+  /**
+   * Aktif aylık plana Story ekler. Medya önce workspace-media'ya yüklenir;
+   * blob URL kalıcı veri olarak saklanmaz.
+   */
+  addStory: (input: { url: string; mediaType: "image" | "video" }) => Promise<void>;
+  /** Sadece seçilen Story kaydını ve ona ait workspace medyasını siler (ay bazlı). */
+  deleteStory: (storyId: string) => Promise<void>;
   /** Aktif markaya ait projeler (sıkı marka izolasyonu, §5). */
   projects: GridProject[];
   /** Tüm markaların projeleri (çapraz proje/marka kopyalama picker'ı için). */
@@ -218,6 +292,13 @@ export interface PersistedGrid {
   activeProjectId: string;
   selectProject: (id: string) => void;
   createProject: (name: string, month: number, year: number, copyPrevious: boolean) => string | null;
+  /**
+   * Sunucuda geri yükleme tamamlandıktan sonra çağrılır: otomatik kaydı
+   * durdurur, bekleyen yazımı bitirir, yerel önbelleği (localStorage +
+   * IndexedDB) temizler ve yeni epoch'u yazar. Ardından sayfa yeniden
+   * yüklenir ve veri buluttan hydrate edilir.
+   */
+  prepareForRemoteReload: (epoch: string) => Promise<void>;
 }
 
 /**
@@ -238,7 +319,11 @@ export function usePersistedGrid(): PersistedGrid {
   const [state, setState] = useState<PersistedAppState>(getDefaultAppState);
   const [ready, setReady] = useState(false);
   const [uploadTick, setUploadTick] = useState(0);
+  // Yükleme panelindeki "Tekrar dene": hatalı/iptal edilen medya için kayıt döngüsünü yeniden tetikler.
+  useEffect(() => onMediaUploadRetryRequested(() => setUploadTick((tick) => tick + 1)), []);
   const [syncError, setSyncError] = useState<string | null>(null);
+  // Her "bekleyen bulut yazımı kalmadı" anında artar (bkz. persist efektinin finally'si).
+  const [syncSettledTick, setSyncSettledTick] = useState(0);
 
   const refByObjectUrl = useRef<Map<string, string>>(new Map());
   const trackedObjectUrls = useRef<Set<string>>(new Set());
@@ -247,14 +332,90 @@ export function usePersistedGrid(): PersistedGrid {
   const workspaceUserRef = useRef<import("@supabase/supabase-js").User | null>(null);
   const syncChainRef = useRef<Promise<void>>(Promise.resolve());
   const syncSequenceRef = useRef(0);
+  // Aynı blob/dış URL'in her autosave'de Storage'a yeniden yüklenmesini
+  // önler (kaynak → workspace-media ref, oturum boyunca).
+  const mediaUploadCacheRef = useRef<WorkspaceMediaUploadCache>(new Map());
+  // Geri yükleme epoch'u: undefined → sunucu desteklemiyor/okunamadı (kontrol yok).
+  const epochRef = useRef<string | null | undefined>(undefined);
+  // Geri yükleme sonrası veya başka sekmede geri yükleme fark edilince: yazım yok.
+  const syncPausedRef = useRef(false);
+  // Bu cihazın buluttaki son bilinen durumu (varlık parmak izleri): yalnız bundan farklı
+  // varlıklar buluta yazılır; bundan çıkan kimlikler buluttan silinir.
+  const baselineRef = useRef<SyncFingerprints | null>(null);
+  const lastRefreshAtRef = useRef(0);
+  // Kuyrukta/yolda yazım sayısı ve son yazımın başarısı: bunlar yokken uzak veri
+  // yerel durumun yerine güvenle alınabilir (başka cihazın değişikliği).
+  const pendingPushesRef = useRef(0);
+  const unsyncedRef = useRef(false);
+  const refreshingRef = useRef(false);
+  // Aynı ay planı çakışması bildirimi: sonraki başarılı eşitleme hata bandını silmesin.
+  const planConflictNoticeRef = useRef<string | null>(null);
 
   stateRef.current = state;
+
+  /** Kuyrukta veya yolda bulut yazımı var mı? (Başarısız olmuş eski yazım bekleyen sayılmaz.) */
+  const isCloudSyncPending = useCallback(() => pendingPushesRef.current > 0, []);
+
+  // Veritabanı aynı marka/ay/yıl için ikinci planı reddetti (eşzamanlı istek veya eski veri):
+  // buluttaki gerçek liste yeniden okunur, hiç kaydedilememiş yerel plan sahte kayıt olarak
+  // atılır ve kullanıcıya Türkçe açıklama gösterilir. Başka hiçbir veri atılmaz.
+  const recoverProjectMonthConflict = useCallback(async () => {
+    const user = workspaceUserRef.current;
+    const fallback = "Aynı marka için aynı ay planı zaten mevcut; plan listesi yeniden yüklenemedi. Sayfayı yenileyip farklı bir ay seçin.";
+    try {
+      const remote = user ? await pullWorkspace(user) : null;
+      if (!remote) {
+        planConflictNoticeRef.current = fallback;
+        setSyncError(fallback);
+        return;
+      }
+      const hydratedRemote = await hydrateState(remote, refByObjectUrl.current, trackedObjectUrls.current);
+      const { state: next, dropped } = resolveProjectMonthConflicts(stateRef.current, hydratedRemote);
+      const message = dropped.length ? duplicateMonthMessage(dropped[0].month, dropped[0].year) : fallback;
+      planConflictNoticeRef.current = message;
+      setSyncError(message);
+      if (dropped.length) {
+        stateRef.current = next;
+        setState(next);
+      }
+    } catch (error) {
+      console.error("[workspace] Plan çakışması sonrası liste yeniden yüklenemedi.", error instanceof Error ? error.name : "UnknownError");
+      planConflictNoticeRef.current = fallback;
+      setSyncError(fallback);
+    }
+  }, []);
+
+  // Medya URL'sini kanonik referansa indirger (imzalı URL → storage ref); yerel
+  // blob URL'leri kendi değerinde kalır, böylece görsel değişimi de fark edilir.
+  const canonicalMedia = useCallback(
+    (url: string) => toWorkspaceMediaRef(url, refByObjectUrl.current) ?? url,
+    [],
+  );
 
   // Açılış: kayıtlı metaveri + görsel Blob'ları yüklenir.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const localPersisted = loadAppState(getBrowserStorage(), getDefaultAppState());
+      const browserStorage = getBrowserStorage();
+      const db = getSupabaseBrowserClient();
+      const user = (await db?.auth.getUser())?.data.user ?? null;
+      workspaceUserRef.current = user;
+      let localPersisted = loadAppState(browserStorage, getDefaultAppState());
+      if (user && db) {
+        // Çalışma alanı başka yerde bir yedekten geri yüklendiyse yerel kopya
+        // bayattır: buluta geri yazılmadan (reconcile edilmeden) atılır.
+        const remote = await readRemoteRestoreEpoch(db);
+        if (remote.supported) {
+          if (remote.epoch && remote.epoch !== readLocalEpoch(browserStorage)) {
+            clearPersistedState(browserStorage);
+            await clearStoredImages().catch(() => undefined);
+            await clearStoredVideos().catch(() => undefined);
+            localPersisted = getDefaultAppState();
+          }
+          writeLocalEpoch(browserStorage, remote.epoch);
+          epochRef.current = remote.epoch;
+        }
+      }
       // Local IDB refs must become Blob URLs before reconciliation so their
       // media can be streamed to Storage instead of being dropped as `idb:`.
       const local = await hydrateState(
@@ -262,18 +423,46 @@ export function usePersistedGrid(): PersistedGrid {
         refByObjectUrl.current,
         trackedObjectUrls.current,
       );
-      const db = getSupabaseBrowserClient();
-      const user = (await db?.auth.getUser())?.data.user ?? null;
-      workspaceUserRef.current = user;
       let stored = local;
       if (user) {
+        const clean = readSyncClean(browserStorage, user.id);
+        const storedBaseline = readBaseline(browserStorage, user.id);
+        baselineRef.current = storedBaseline;
+        unsyncedRef.current = clean === false;
         try {
           const remote = await pullWorkspace(user);
-          const reconciled = reconcileWorkspaceState(remote, local);
-          // Do not treat a non-empty workspace as fully migrated. Each entity
-          // type is upserted, so missing posts/highlights heal without
-          // overwriting existing remote records with local duplicates.
-          if ((reconciled.brands?.length ?? 0) > 0) stored = await pushWorkspace(user, reconciled);
+          if (remote && shouldTrustRemote(clean)) {
+            // Yerel kopya son eşitlemeden beri değişmedi: uzak veri tek gerçek
+            // kaynaktır. Eski yerel kopyayı birleştirip geri yazmak başka
+            // cihazda silinen/değiştirilen kayıtları geri getiriyordu.
+            stored = remote;
+            baselineRef.current = fingerprintState(remote, canonicalMedia);
+            writeBaseline(browserStorage, user.id, baselineRef.current);
+          } else if (!remote && clean === true) {
+            // Bulut boş ama bu cihaz en son temiz eşitlenmişti: çalışma alanı başka
+            // bir cihazdan temizlendi. Eski yerel kopya buluta geri yazılmaz.
+            clearPersistedState(browserStorage);
+            await clearStoredImages().catch(() => undefined);
+            await clearStoredVideos().catch(() => undefined);
+            stored = getDefaultAppState();
+            baselineRef.current = null;
+            writeBaseline(browserStorage, user.id, null);
+          } else {
+            const reconciled = reconcileWorkspaceState(remote, local, { baseline: storedBaseline, canonical: canonicalMedia });
+            // Do not treat a non-empty workspace as fully migrated. Entities are
+            // upserted, so missing posts/highlights heal; with a remote copy only
+            // what differs from it (local-only or locally edited) is written.
+            if ((reconciled.brands?.length ?? 0) > 0) {
+              const scope = remote
+                ? changedEntities(fingerprintState(reconciled, canonicalMedia), fingerprintState(remote, canonicalMedia))
+                : undefined;
+              stored = await pushWorkspace(user, reconciled, mediaUploadCacheRef.current, EMPTY_SYNCED_IDS, scope);
+              baselineRef.current = fingerprintState(stored, canonicalMedia);
+              writeBaseline(browserStorage, user.id, baselineRef.current);
+              writeSyncClean(browserStorage, user.id, true);
+              unsyncedRef.current = false;
+            }
+          }
         } catch (error) {
           console.warn("[workspace] Uzak workspace yüklenemedi; yerel kopya kullanılacak.", error);
         }
@@ -312,8 +501,17 @@ export function usePersistedGrid(): PersistedGrid {
       skipPersistRef.current = false;
       return;
     }
+    if (syncPausedRef.current) return;
+    const browserStorage = getBrowserStorage();
+    // Aynı tarayıcıdaki başka bir sekme geri yükleme yaptıysa bu sekmenin
+    // durumu bayattır; ortak localStorage'ın üzerine yazılmaz.
+    if (epochRef.current !== undefined && readLocalEpoch(browserStorage) !== epochRef.current) {
+      syncPausedRef.current = true;
+      setSyncError(RESTORED_ELSEWHERE_MESSAGE);
+      return;
+    }
     writePersistedState(
-      getBrowserStorage(),
+      browserStorage,
       toPersistableState(stateRef.current, refByObjectUrl.current),
     );
     const user = workspaceUserRef.current;
@@ -325,21 +523,134 @@ export function usePersistedGrid(): PersistedGrid {
       // finish after a newer one and restore stale rows following an upload.
       const snapshot = stateRef.current;
       const sequence = ++syncSequenceRef.current;
+      pendingPushesRef.current += 1;
+      unsyncedRef.current = true;
+      writeSyncClean(browserStorage, user.id, false);
       syncChainRef.current = syncChainRef.current
         .catch(() => undefined)
         .then(async () => {
-          await pushWorkspace(user, snapshot);
-          if (sequence === syncSequenceRef.current) setSyncError(null);
+          if (syncPausedRef.current) return;
+          const db = getSupabaseBrowserClient();
+          if (db && epochRef.current !== undefined) {
+            // Başka cihazda geri yükleme yapıldıysa bayat durum buluta yazılmaz.
+            const remote = await readRemoteRestoreEpoch(db);
+            if (remote.supported && remote.epoch !== epochRef.current) {
+              syncPausedRef.current = true;
+              setSyncError(RESTORED_ELSEWHERE_MESSAGE);
+              return;
+            }
+          }
+          // Yalnız baseline'dan değişen varlıklar yazılır; baseline'da olup artık
+          // olmayan gönderi/öne çıkanlar (bu cihazda silinenler) buluttan silinir.
+          const currentFingerprints = fingerprintState(snapshot, canonicalMedia);
+          const baseline = baselineRef.current;
+          await pushWorkspace(
+            user, snapshot, mediaUploadCacheRef.current,
+            baseline ? computeRemovedIds(idsOfFingerprints(baseline), idsOfFingerprints(currentFingerprints)) : EMPTY_SYNCED_IDS,
+            baseline ? changedEntities(currentFingerprints, baseline) : undefined,
+          );
+          baselineRef.current = currentFingerprints;
+          writeBaseline(browserStorage, user.id, currentFingerprints);
+          if (sequence === syncSequenceRef.current) {
+            setSyncError(planConflictNoticeRef.current);
+            unsyncedRef.current = false;
+            writeSyncClean(browserStorage, user.id, true);
+          }
         })
         .catch((error) => {
+          if (error instanceof ProjectMonthConflictError) {
+            console.warn("[workspace] Aynı marka/ay planı çakışması; bulut listesi yeniden yüklenecek.");
+            void recoverProjectMonthConflict();
+            return;
+          }
           const detail = error instanceof Error ? error.message : "Bilinmeyen hata";
           console.error("[workspace] Uzak sync başarısız; yerel kopya korundu.", error);
           if (sequence === syncSequenceRef.current) {
             setSyncError(`Değişiklikler buluta kaydedilemedi: ${detail}`);
           }
+        })
+        .finally(() => {
+          pendingPushesRef.current -= 1;
+          // Kuyruktaki tüm yazımlar bitti (başarılı ya da başarısız): bulut verisine bağımlı
+          // okumalar (ör. takvim yetkilendirmesi) yeniden denenebilir.
+          if (pendingPushesRef.current === 0) setSyncSettledTick((tick) => tick + 1);
         });
     }
-  }, [state, ready, uploadTick]);
+  }, [state, ready, uploadTick, canonicalMedia, recoverProjectMonthConflict]);
+
+  // Başka cihazda yapılan değişiklikleri görmek için: sekme tekrar görünür/odaklı
+  // olunca ve düzenli aralıkla uzak veri çekilir. Yalnız yerelde bekleyen/başarısız
+  // yazım yokken ve kullanıcı bir alana yazmıyorken uygulanır; böylece yerel
+  // düzenleme ezilmez ve imleç kaymaz.
+  useEffect(() => {
+    if (!ready) return;
+    const refresh = async () => {
+      const user = workspaceUserRef.current;
+      if (!user || refreshingRef.current || syncPausedRef.current) return;
+      if (document.visibilityState === "hidden") return;
+      const canApply = (startedWith: PersistedAppState) =>
+        stateRef.current === startedWith &&
+        pendingPushesRef.current === 0 &&
+        !unsyncedRef.current &&
+        !syncPausedRef.current &&
+        !isEditingText();
+      const startedWith = stateRef.current;
+      if (!canApply(startedWith)) return;
+      // Odak + görünürlük olayları art arda gelir; sık çekim yapılmaz.
+      if (Date.now() - lastRefreshAtRef.current < MIN_REFRESH_GAP_MS) return;
+      lastRefreshAtRef.current = Date.now();
+      refreshingRef.current = true;
+      try {
+        const remote = await pullWorkspace(user);
+        if (!remote || !canApply(startedWith)) return;
+        const hydrated = await hydrateState(remote, refByObjectUrl.current, trackedObjectUrls.current);
+        if (!canApply(startedWith)) return;
+        const canonical = (url: string) =>
+          url.startsWith("blob:") || url.startsWith("idb") ? "@local" : toWorkspaceMediaRef(url, refByObjectUrl.current) ?? url;
+        if (workspaceSignature(hydrated, canonical) === workspaceSignature(startedWith, canonical)) {
+          // İçerik bulutla aynı: baseline'ı bu duruma eşitle.
+          baselineRef.current = fingerprintState(startedWith, canonicalMedia);
+          writeBaseline(getBrowserStorage(), user.id, baselineRef.current);
+          return;
+        }
+        // Aktif marka/proje seçimi cihaza özgü görünümdür; uzak veride hâlâ varsa korunur.
+        const brandId = hydrated.brands?.some((item) => item.id === startedWith.activeBrandId) ? startedWith.activeBrandId : hydrated.activeBrandId;
+        const projectId = hydrated.projects?.some((item) => item.id === startedWith.activeProjectId) ? startedWith.activeProjectId : hydrated.activeProjectId;
+        const next = syncActiveProject({
+          ...hydrated,
+          activeBrandId: brandId,
+          activeProjectId: projectId,
+          brand: hydrated.brands?.find((item) => item.id === brandId) ?? hydrated.brand,
+        });
+        baselineRef.current = fingerprintState(next, canonicalMedia);
+        writeBaseline(getBrowserStorage(), user.id, baselineRef.current);
+        skipPersistRef.current = true;
+        writePersistedState(getBrowserStorage(), toPersistableState(next, refByObjectUrl.current));
+        stateRef.current = next;
+        setState(next);
+      } catch (error) {
+        console.warn("[workspace] Uzak değişiklikler çekilemedi.", error);
+      } finally {
+        refreshingRef.current = false;
+      }
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    const onFocus = () => { void refresh(); };
+    // Bağlantı geri gelince yazılamayan değişiklikler kullanıcı eylemi beklemeden yeniden denenir.
+    const onOnline = () => {
+      if (unsyncedRef.current && pendingPushesRef.current === 0 && !syncPausedRef.current) setUploadTick((tick) => tick + 1);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
+    const interval = window.setInterval(() => { void refresh(); }, WORKSPACE_REFRESH_INTERVAL_MS);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
+      window.clearInterval(interval);
+    };
+  }, [ready, canonicalMedia]);
 
   const commit = useCallback((next: PersistedAppState) => {
     stateRef.current = next;
@@ -486,6 +797,31 @@ export function usePersistedGrid(): PersistedGrid {
   );
 
   const resetToDefaults = useCallback(async () => {
+    // Sunucu-side temizliği çağır
+    const db = getSupabaseBrowserClient();
+    const { data: { session } } = await db?.auth.getSession() ?? { data: { session: null } };
+    if (session) {
+      try {
+        const response = await fetch(withBasePath("/api/workspace/clear-all"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${session.access_token}`,
+          },
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({ error: "Sunucu temizleme başarısız" }));
+          console.error("[resetToDefaults] Sunucu temizleme hatası:", error);
+          throw new Error(error.error || "Sunucu temizleme başarısız");
+        }
+      } catch (error) {
+        console.error("[resetToDefaults] Sunucu temizleme başarısız:", error);
+        throw error;
+      }
+    }
+
+    // Yerel temizleme (sunucu medyası silindi; önbellekteki ref'ler artık geçersiz)
+    mediaUploadCacheRef.current.clear();
     clearPersistedState(getBrowserStorage());
     await clearStoredImages();
     await clearStoredVideos();
@@ -499,6 +835,96 @@ export function usePersistedGrid(): PersistedGrid {
     commit(getDefaultAppState());
   }, [commit]);
 
+  const deleteBrand = useCallback(async (id: string) => {
+    const session = (await getSupabaseBrowserClient()?.auth.getSession())?.data.session;
+    if (!session) throw new Error("Markayı silmek için giriş yapın.");
+    const response = await fetch(withBasePath(`/api/workspace/brands/${encodeURIComponent(id)}`), {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error || "Marka silinemedi.");
+    }
+    const next = removeBrandState(stateRef.current, id);
+    skipPersistRef.current = true;
+    clearPersistedState(getBrowserStorage());
+    commit(next);
+  }, [commit]);
+
+  const storyMediaRef = useCallback(
+    (value: string) => toWorkspaceMediaRef(value, refByObjectUrl.current),
+    [],
+  );
+
+  const addStory = useCallback(async (input: { url: string; mediaType: "image" | "video" }) => {
+    // Story eklendiği anki aya aittir; yükleme sürerken ay değişse bile
+    // hedef proje sabit kalır.
+    const project = (stateRef.current.projects ?? []).find((item) => item.id === stateRef.current.activeProjectId);
+    try {
+      if (!project) throw new Error("Story eklemek için önce bir aylık plan seçin.");
+      const brandId = project.brandId ?? project.brand.id;
+      const ref = await uploadWorkspaceMedia(input.url, `${brandId}/story`);
+      const signedUrl = await resolveWorkspaceMedia(ref);
+      refByObjectUrl.current.set(signedUrl, ref);
+      const next = addStoryToProject(stateRef.current, project.id, {
+        id: createStoryId(),
+        mediaType: input.mediaType,
+        mediaUrl: signedUrl,
+        createdAt: new Date().toISOString(),
+      });
+      if (!next) throw new Error("Story eklenecek aylık plan bulunamadı.");
+      commit(next);
+    } finally {
+      if (input.url.startsWith("blob:")) URL.revokeObjectURL(input.url);
+    }
+  }, [commit]);
+
+  const deleteStory = useCallback(async (storyId: string) => {
+    const currentProject = (stateRef.current.projects ?? []).find((project) => project.id === stateRef.current.activeProjectId);
+    const story = currentProject?.stories?.find((item) => item.id === storyId);
+    if (!currentProject || !story) throw new Error("Story bulunamadı.");
+    const db = getSupabaseBrowserClient();
+    const { data: userData } = await db?.auth.getUser() ?? { data: { user: null } };
+    if (!db || !userData.user) throw new Error("Story silmek için giriş yapın.");
+    const { error } = await db.from("workspace_stories").delete().eq("id", storyId).eq("user_id", userData.user.id).eq("project_id", currentProject.id);
+    if (error) throw new Error(`Story silinemedi: ${error.message}`);
+    const next = removeStoryFromProject(stateRef.current, currentProject.id, storyId);
+    if (!next) return;
+    commit(next);
+    // Storage nesnesi yalnız başka hiçbir Story (başka aylar dahil)
+    // kullanmıyorsa silinir; eski paylaşılan path'li kopyalar korunur.
+    const mediaRef = storyMediaRef(story.mediaUrl);
+    if (mediaRef && !isStoryMediaReferenced(next, mediaRef, storyMediaRef)) {
+      const { error: mediaError } = await db.storage.from("workspace-media").remove([workspaceMediaPath(mediaRef)]);
+      if (mediaError) console.warn("[workspace] Story medyası silinemedi; kayıt silindi.", mediaError);
+    }
+  }, [commit, storyMediaRef]);
+
+  /**
+   * "Önceki ayı kopyala" ile gelen Story'ler kaynakla aynı Storage
+   * nesnesini gösterir. Her kopya için ayrı nesne oluşturulur; böylece
+   * kaynak ayda Story silinmesi yeni ayın Story'sini bozmaz.
+   */
+  const detachCopiedStoryMedia = useCallback(async (projectId: string) => {
+    const project = (stateRef.current.projects ?? []).find((item) => item.id === projectId);
+    if (!project?.stories?.length) return;
+    const brandId = project.brandId ?? project.brand.id;
+    for (const story of project.stories) {
+      if (!storyMediaRef(story.mediaUrl)) continue;
+      try {
+        const ref = await duplicateWorkspaceMedia(story.mediaUrl, `${brandId}/story`);
+        const signedUrl = await resolveWorkspaceMedia(ref);
+        refByObjectUrl.current.set(signedUrl, ref);
+        const next = replaceStoryMedia(stateRef.current, projectId, story.id, signedUrl);
+        if (next) commit(next);
+      } catch (error) {
+        // Paylaşılan path silme sırasında referans kontrolüyle korunur.
+        console.warn("[workspace] Kopyalanan Story medyası ayrılamadı; ortak dosya korunuyor.", { storyId: story.id, error });
+      }
+    }
+  }, [commit, storyMediaRef]);
+
   const selectProject = useCallback(
     (id: string) => {
       const next = selectProjectState(stateRef.current, id);
@@ -511,9 +937,11 @@ export function usePersistedGrid(): PersistedGrid {
   const createProject = useCallback((name: string, month: number, year: number, copyPrevious: boolean): string | null => {
     const result = createProjectState(stateRef.current, name, month, year, copyPrevious);
     if ("error" in result) return result.error;
+    planConflictNoticeRef.current = null;
     commit(result.state);
+    if (copyPrevious) void detachCopiedStoryMedia(result.projectId);
     return null;
-  }, [commit]);
+  }, [commit, detachCopiedStoryMedia]);
 
   const copyPostToProject = useCallback(
     (postId: string, targetProjectId: string, options: PostCopyOptions): string | null => {
@@ -535,12 +963,27 @@ export function usePersistedGrid(): PersistedGrid {
     [commit],
   );
 
+  const prepareForRemoteReload = useCallback(async (epoch: string) => {
+    syncPausedRef.current = true;
+    await syncChainRef.current.catch(() => undefined);
+    const browserStorage = getBrowserStorage();
+    mediaUploadCacheRef.current.clear();
+    clearPersistedState(browserStorage);
+    await clearStoredImages().catch(() => undefined);
+    await clearStoredVideos().catch(() => undefined);
+    writeLocalEpoch(browserStorage, epoch);
+    epochRef.current = epoch;
+    markRestoreNotice();
+  }, []);
+
   return {
     brand: state.brand,
     existingPosts: state.existingPosts,
     plannedPosts: state.plannedPosts,
     ready,
     syncError,
+    syncSettledTick,
+    isCloudSyncPending,
     brands: state.brands ?? [],
     activeBrandId: state.activeBrandId ?? "",
     createBrand,
@@ -552,6 +995,9 @@ export function usePersistedGrid(): PersistedGrid {
     persistUpload,
     persistVideoUpload,
     resetToDefaults,
+    deleteBrand,
+    addStory,
+    deleteStory,
     projects: (state.projects ?? []).filter(
       (project) =>
         !state.activeBrandId || !project.brandId || project.brandId === state.activeBrandId,
@@ -562,5 +1008,6 @@ export function usePersistedGrid(): PersistedGrid {
     activeProjectId: state.activeProjectId ?? "",
     selectProject,
     createProject,
+    prepareForRemoteReload,
   };
 }

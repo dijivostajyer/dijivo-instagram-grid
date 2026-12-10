@@ -1,6 +1,10 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import CaptionText from "./CaptionText";
+import ReelVideoWithCover from "./ReelVideoWithCover";
+import CarouselViewer from "./CarouselViewer";
+import { postGallery } from "@/lib/carousel";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookmarkIcon,
   ChatBubbleOvalLeftIcon,
@@ -12,6 +16,8 @@ import {
 } from "@heroicons/react/16/solid";
 
 import { useInstagramPreviewTheme } from "@/lib/ig-preview-theme";
+import { getReelCoverUrl, isInstagramPostUrl, isPlayableVideoUrl } from "@/lib/reel-media";
+import { httpUrlOrUndefined } from "@/lib/safe-url";
 import type { Brand, ExistingPost, PlannedPost } from "@/lib/types";
 
 /**
@@ -29,11 +35,14 @@ export default function SharePostModal({
   post,
   brand,
   onClose,
+  footer,
 }: {
   post: ExistingPost | PlannedPost;
   /** Modal başlığı için marka kimliği (avatar + @username). */
   brand: Pick<Brand, "name" | "username" | "profileImageUrl">;
   onClose: () => void;
+  /** Faz 3: müşteri onay / revize alanı (yan panelin altında). */
+  footer?: ReactNode;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -42,10 +51,12 @@ export default function SharePostModal({
 
   // Reel medya durumu; video URL'i olmayan eski reel kayıtları
   // görsel gönderi gibi açılır (§4/§5 güvenli fallback).
-  const isReel = post.mediaType === "video" && Boolean(post.videoUrl);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const isReel = !videoFailed && post.mediaType === "video" && isPlayableVideoUrl(post.videoUrl);
+  // `<a href>` yalnız http(s) bağlantı alır (javascript:/data: vb. çizilmez).
+  const externalUrl = httpUrlOrUndefined(post.externalUrl ?? (isInstagramPostUrl(post.videoUrl) ? post.videoUrl : undefined));
   const title = post.alt ?? post.id;
   const caption = post.caption ?? "";
-  const captionParts = caption.split(/(#[\p{L}\d_]+)/gu);
 
   // §11: modal kapanınca video durur, playback baştan başlar.
   function stopVideo() {
@@ -64,7 +75,9 @@ export default function SharePostModal({
   useEffect(() => {
     closeRef.current?.focus();
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") handleClose();
+      // Revize mesajı yazılırken ESC modalı kapatıp metni kaybettirmesin.
+      const typing = event.target instanceof HTMLElement && Boolean(event.target.closest("input, textarea, select"));
+      if (event.key === "Escape" && !typing) handleClose();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => {
@@ -73,6 +86,8 @@ export default function SharePostModal({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => setVideoFailed(false), [post.id, post.videoUrl]);
 
   const darkSurface = dark ? "bg-[#0a0a0a]" : "bg-white";
   const darkText = dark ? "text-neutral-100" : "text-neutral-900";
@@ -128,34 +143,30 @@ export default function SharePostModal({
         <div className="grid lg:grid-cols-2">
           {/* Medya: Reel video oynatıcı veya gönderi görseli (§11/§19) */}
           {isReel && post.videoUrl ? (
-            <div className="relative aspect-square w-full bg-black">
-              {/* Autoplay YOK — controls + playsInline; kullanıcı başlatır. */}
-              <video
-                key={post.videoUrl}
-                ref={videoRef}
-                src={post.videoUrl}
-                controls
-                playsInline
-                preload="metadata"
-                className="absolute inset-0 size-full object-contain"
-                aria-label={`Reel videosu: ${title}`}
-              />
-            </div>
+            <ReelVideoWithCover
+              videoUrl={post.videoUrl}
+              coverUrl={getReelCoverUrl(post)}
+              title={title}
+              videoRef={videoRef}
+              videoAriaLabel={`Reel videosu: ${title}`}
+              onVideoError={() => setVideoFailed(true)}
+            />
           ) : (
-            <div className="relative aspect-square w-full bg-neutral-100">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={post.imageUrl}
-                alt={title}
-                className="absolute inset-0 size-full object-cover"
-              />
-            </div>
+            <CarouselViewer key={post.id} images={postGallery(post)} alt={title} />
           )}
 
           {/* Yan panel: Instagram benzeri ikonlar + caption */}
           <div
             className={`flex flex-col gap-3 p-4 ${dark ? "text-neutral-100" : "text-neutral-900"}`}
           >
+            <div className="flex flex-wrap items-center gap-1.5" aria-label="İçerik bilgisi">
+              <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${dark ? "bg-neutral-800 text-neutral-200" : "bg-neutral-100 text-neutral-700"}`}>
+                {post.postType === "reel" ? "Reel" : post.postType === "carousel" ? "Carousel" : "Post"}
+              </span>
+              <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${post.source === "planlanan" ? "bg-sky-50 text-sky-800" : dark ? "bg-neutral-800 text-neutral-300" : "bg-neutral-100 text-neutral-600"}`}>
+                {post.source === "planlanan" ? "Planlanan içerik" : "Yayındaki içerik"}
+              </span>
+            </div>
             <div className="flex items-center gap-3">
               <HeartIcon className="size-6" aria-hidden="true" />
               <ChatBubbleOvalLeftIcon className="size-6" aria-hidden="true" />
@@ -163,23 +174,10 @@ export default function SharePostModal({
               <span className="flex-1" />
               <BookmarkIcon className="size-6" aria-hidden="true" />
             </div>
-            <p className="text-sm leading-relaxed">
+            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
               <span className="font-semibold">{brand.username}</span>{" "}
-              {captionParts.map((part, index) =>
-                part.startsWith("#") ? (
-                  <span
-                    key={index}
-                    className="text-sky-700 dark:text-sky-400"
-                  >
-                    {part}{" "}
-                  </span>
-                ) : (
-                  <span key={index}>{part}</span>
-                ),
-              )}
+              <CaptionText caption={caption} />
             </p>
-            {/* §19: carousel ileride multi-image genişletilebilir;
-                bu fazda tek görsel + caption ile açılır. */}
             {post.postType === "carousel" ? (
               <span
                 className={`inline-flex w-fit items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium ${dark ? "bg-neutral-800 text-neutral-300" : "bg-neutral-100 text-neutral-600"}`}
@@ -189,12 +187,20 @@ export default function SharePostModal({
               </span>
             ) : null}
             {post.postType === "reel" && !isReel ? (
-              <span
-                className={`inline-flex w-fit items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium ${dark ? "bg-neutral-800 text-neutral-300" : "bg-neutral-100 text-neutral-600"}`}
-              >
-                <PlayIcon className="size-3.5" aria-hidden="true" />
-                Reel
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`inline-flex w-fit items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium ${dark ? "bg-neutral-800 text-neutral-300" : "bg-neutral-100 text-neutral-600"}`}>
+                  <PlayIcon className="size-3.5" aria-hidden="true" />
+                  Reel
+                </span>
+                {externalUrl ? (
+                  <a href={externalUrl} target="_blank" rel="noreferrer" className="text-xs font-medium text-sky-700 underline hover:text-sky-800">
+                    Instagram&apos;da Aç
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
+            {footer ? (
+              <div className={`mt-auto border-t pt-4 ${dark ? "border-neutral-800" : "border-slate-100"}`}>{footer}</div>
             ) : null}
           </div>
         </div>

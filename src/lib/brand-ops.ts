@@ -1,11 +1,11 @@
 import { addExistingPost, addPlannedPost, pinPost } from "./post-ops";
-import { findPreviousMonthProject, monthLabel } from "./project-ops";
+import { duplicateMonthMessage, findPreviousMonthProject, findProjectForMonth, monthLabel, projectBrandId } from "./project-ops";
 import {
   STORAGE_VERSION,
   type GridProject,
   type PersistedAppState,
 } from "./storage";
-import type { Brand, ExistingPost, Highlight, PlannedPost } from "./types";
+import type { Brand, ExistingPost, Highlight, PlannedPost, Story } from "./types";
 
 /**
  * §16: gönderi kopyalama seçenekleri. Görsel her zaman aktarılır;
@@ -36,6 +36,10 @@ export interface NewBrandInput {
   postCount?: number;
   followersCount?: number;
   followingCount?: number;
+  /** Instagram import önizlemesinden kullanıcı tarafından seçilen gönderiler. */
+  importedPosts?: Array<{ id: string; thumbnailUrl: string; extraImageUrls?: string[]; videoUrl?: string; permalinkUrl?: string; caption?: string; type?: "post" | "carousel" | "reel" | "unknown" }>;
+  /** Instagram import önizlemesinden kullanıcı tarafından seçilen öne çıkanlar. */
+  importedHighlights?: Array<{ id: string; title: string; coverUrl?: string }>;
 }
 
 /**
@@ -111,7 +115,11 @@ export function createBrandState(
     postCount: input.postCount,
     followersCount: input.followersCount,
     followingCount: input.followingCount,
-    highlights: [],
+    highlights: (input.importedHighlights ?? []).map((highlight) => ({
+      id: `instagram-highlight-${highlight.id}`,
+      title: highlight.title,
+      imageUrl: highlight.coverUrl,
+    })),
     hashtagGroups: [],
     defaultMentions: [],
     defaultCtas: [],
@@ -127,8 +135,21 @@ export function createBrandState(
     updatedAt: timestamp,
     brandId: brand.id,
     brand: { ...brand },
-    existingPosts: [],
+    existingPosts: (input.importedPosts ?? []).map((post, index) => ({
+      id: `instagram-post-${post.id}`,
+      source: "mevcut" as const,
+      imageUrl: post.thumbnailUrl,
+      extraImageUrls: post.type === "carousel" && post.extraImageUrls?.length ? post.extraImageUrls : undefined,
+      videoUrl: post.type === "reel" ? post.videoUrl : undefined,
+      mediaType: post.type === "reel" && post.videoUrl ? "video" as const : undefined,
+      externalUrl: post.type === "reel" ? post.permalinkUrl : undefined,
+      postType: post.type === "carousel" || post.type === "reel" ? post.type : "post",
+      caption: post.caption,
+      recencyIndex: index,
+      pinned: false,
+    })),
     plannedPosts: [],
+    stories: [],
   };
   const next: PersistedAppState = {
     ...current,
@@ -305,6 +326,57 @@ export function updateBrandState(
   return syncActiveProject({ ...nextState, brand: next });
 }
 
+/** Seçili markayı ve ona bağlı aylık planları yerel workspace durumundan çıkarır. */
+export function removeBrandState(current: PersistedAppState, id: string): PersistedAppState {
+  const brands = (current.brands ?? []).filter((brand) => brand.id !== id);
+  const projects = (current.projects ?? []).filter((project) => project.brandId !== id);
+  if (!brands.length) return getDefaultAppState();
+  if (current.activeBrandId !== id) return { ...current, brands, projects };
+  return selectBrandState({ ...current, brands, projects }, brands[0].id) ?? getDefaultAppState();
+}
+
+/**
+ * Veritabanı (user_id, brand_id, month, year) kuralını reddettikten sonra yerel durumu
+ * buluttaki gerçek listeyle uzlaştırır: aynı marka/ay/yıl için BAŞKA kimlikle zaten kayıtlı
+ * bir uzak plan varsa, yereldeki çakışan (hiç kaydedilememiş) plan sahte kayıt olarak
+ * atılır ve yerine uzaktaki mevcut plan alınır. Çakışmayan her şey olduğu gibi korunur.
+ */
+export function resolveProjectMonthConflicts(
+  local: PersistedAppState,
+  remote: PersistedAppState,
+): { state: PersistedAppState; dropped: GridProject[] } {
+  const localProjects = local.projects ?? [];
+  const remoteProjects = remote.projects ?? [];
+  const kept: GridProject[] = [];
+  const dropped: GridProject[] = [];
+  const replacements: GridProject[] = [];
+  for (const project of localProjects) {
+    const clash = remoteProjects.find(
+      (item) =>
+        item.id !== project.id &&
+        projectBrandId(item) === projectBrandId(project) &&
+        item.month === project.month &&
+        item.year === project.year,
+    );
+    if (!clash) {
+      kept.push(project);
+      continue;
+    }
+    dropped.push(project);
+    if (!localProjects.some((item) => item.id === clash.id) && !replacements.some((item) => item.id === clash.id)) {
+      replacements.push(clash);
+    }
+  }
+  if (!dropped.length) return { state: local, dropped };
+  const projects = [...kept, ...replacements];
+  const base: PersistedAppState = { ...local, projects };
+  if (!dropped.some((project) => project.id === local.activeProjectId)) return { state: base, dropped };
+  const sameBrand = (project: GridProject) => projectBrandId(project) === local.activeBrandId;
+  const target = replacements.find(sameBrand) ?? kept.find(sameBrand) ?? replacements[0] ?? kept[0];
+  const selected = target ? selectProjectState(base, target.id) : null;
+  return { state: selected ?? base, dropped };
+}
+
 /**
  * Aylık plan oluşturur (§4/§19). "Önceki ayı kopyala" yalnızca
  * aynı marka içinde kalır; başka marka asla otomatik kaynak
@@ -319,6 +391,14 @@ export function createProjectState(
 ): { state: PersistedAppState; projectId: string } | { error: string } {
   const synced = syncActiveProject(current);
   const brandId = synced.activeBrandId ?? "";
+  if (!brandId) return { error: "Aylık plan oluşturmak için önce bir marka seçin." };
+  if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year) || year < 2000) {
+    return { error: "Geçerli bir ay ve yıl seçin." };
+  }
+  // Veritabanı kuralı: aynı marka + ay + yıl için tek plan. Yerel sahte kayıt oluşmaz.
+  if (findProjectForMonth(synced.projects ?? [], brandId, month, year)) {
+    return { error: duplicateMonthMessage(month, year) };
+  }
   const scopedProjects = (synced.projects ?? []).filter(
     (project) => project.brandId === brandId,
   );
@@ -333,11 +413,13 @@ export function createProjectState(
         brand: synced.brand,
         existingPosts: previous.existingPosts,
         plannedPosts: previous.plannedPosts,
+        stories: previous.stories ?? [],
       }
     : {
         brand: { ...synced.brand, profileImageUrl: undefined },
         existingPosts: [],
         plannedPosts: [],
+        stories: [],
       };
   const timestamp = new Date().toISOString();
   const project: GridProject = {
@@ -362,6 +444,10 @@ export function createProjectState(
     plannedPosts: source.plannedPosts.map((post) => ({
       ...post,
       id: `planned-${timestamp}-${post.id}`,
+    })),
+    stories: source.stories.map((story) => ({
+      ...story,
+      id: `story-${timestamp}-${story.id}`,
     })),
   };
   const next = {
@@ -432,6 +518,8 @@ export function copyPostToProjectState(
       mediaType: sourcePost.mediaType,
       videoUrl: sourcePost.videoUrl,
       coverImageUrl: sourcePost.coverImageUrl,
+      externalUrl: sourcePost.externalUrl,
+      extraImageUrls: options.postType ? sourcePost.extraImageUrls : undefined,
     });
     let nextPosts = posts;
     if (options.pinned && (sourcePost as ExistingPost).pinned) {
@@ -462,6 +550,8 @@ export function copyPostToProjectState(
         mediaType: sourcePost.mediaType,
         videoUrl: sourcePost.videoUrl,
         coverImageUrl: sourcePost.coverImageUrl,
+        externalUrl: sourcePost.externalUrl,
+        extraImageUrls: options.postType ? sourcePost.extraImageUrls : undefined,
       });
       const projects = allProjects.map((project) =>
         project.id === target.id

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ShareSnapshotInput } from "./share";
 import { getShareStorageConfig } from "./share-config";
-import { SupabaseShareStore, type SnapshotRow, type SupabaseShareDriver } from "./supabase-share-store";
+import { SHARE_IMAGE_CONCURRENCY, SupabaseShareStore, type SnapshotRow, type SupabaseShareDriver } from "./supabase-share-store";
 import { SHARE_SNAPSHOT_VERSION } from "./share";
 import { InMemoryShareStore, getShareStore } from "./share-store";
 
@@ -83,13 +83,24 @@ describe("SupabaseShareStore", () => {
     await expect(store.create({ ...input(), cells: [{ ...input().cells[0], imageUrl: `data:image/jpeg;base64,${JPEG}` }] })).resolves.toBeTruthy();
   });
 
-  it("sıralı upload hata sonrası başlatılmamış görsel bırakmaz", async () => {
+  it("upload hatasında başarılı olanlar temizlenir, snapshot yazılmaz, kök hata korunur", async () => {
     const driver = fakeDriver(); let count = 0; let inserted = false;
     driver.upload = async (path) => { count += 1; if (count === 2) throw new Error("upload failed"); driver.uploads.push(path); };
     driver.insert = async () => { inserted = true; };
     const cells = [0, 1, 2].map((position) => ({ ...input().cells[0], id: String(position), position, column: position, imageUrl: `data:image/png;base64,${PNG}` }));
     await expect(new SupabaseShareStore(driver, 30, () => TOKEN, now).create({ ...input(), cells })).rejects.toThrow("upload failed");
-    expect(count).toBe(2); expect(driver.removed).toEqual(driver.uploads); expect(inserted).toBe(false);
+    // Eşzamanlı yüklemede 3 görselin üçü de başlamış olabilir; değişmez: başarılı her yükleme silinir, snapshot yazılmaz.
+    expect(count).toBeLessThanOrEqual(3); expect(driver.removed).toEqual(driver.uploads); expect(inserted).toBe(false);
+  });
+
+  it("hata sonrası eşzamanlılık penceresinin ötesindeki görseller hiç başlamaz (hızlı hata)", async () => {
+    const driver = fakeDriver(); let calls = 0; let inserted = false;
+    driver.upload = async (path) => { calls += 1; const mine = calls; await new Promise((r) => setTimeout(r, 5)); if (mine === 1) throw new Error("upload failed"); driver.uploads.push(path); };
+    driver.insert = async () => { inserted = true; };
+    const cells = Array.from({ length: 30 }, (_, position) => ({ ...input().cells[0], id: String(position), position, row: Math.floor(position / 3), column: position % 3, imageUrl: `data:image/png;base64,${PNG}` }));
+    await expect(new SupabaseShareStore(driver, 30, () => TOKEN, now).create({ ...input(), cells })).rejects.toThrow("upload failed");
+    expect(calls).toBeLessThanOrEqual(SHARE_IMAGE_CONCURRENCY); // sıradakiler başlamadı
+    expect(driver.removed).toEqual(driver.uploads); expect(inserted).toBe(false);
   });
 
   it("reel videosu private share-media bucket'ına yükler; signed video URL ile okur (§9/§13/§22)", async () => {
@@ -137,8 +148,9 @@ describe("SupabaseShareStore", () => {
     ];
     const store = new SupabaseShareStore(driver, 30, () => TOKEN, now);
     await expect(store.create({ brand: { name: "Dijivo", username: "dijivo" }, cells })).rejects.toThrow("video upload failed");
-    // 4 başarılı görsel (2 normal + reel-ok kapak + reel-ok grid görseli) share-images'ten temizlenir.
-    expect(driver.uploads).toHaveLength(4);
+    // En az 4 başarılı görsel (2 normal + reel-ok kapak + reel-ok grid görseli) yüklenir; eşzamanlı yüklemede
+    // reel-fail'in görselleri de başlamış olabilir. Değişmez: yüklenen HER görsel share-images'ten temizlenir.
+    expect(driver.uploads.length).toBeGreaterThanOrEqual(4);
     // reel-ok videosu share-media'dan temizlenir; yarım snapshot bırakılmaz.
     expect(driver.mediaUploads).toHaveLength(1);
     expect(driver.removed).toEqual(driver.uploads);
@@ -189,5 +201,43 @@ describe("getShareStore seçimi", () => {
   it("credential yoksa development memory, production hata verir", () => {
     expect(getShareStore({ NODE_ENV: "development" })).toBeInstanceOf(InMemoryShareStore);
     expect(() => getShareStore({ NODE_ENV: "production" })).toThrow("Supabase paylaşım storage yapılandırması eksik.");
+  });
+});
+
+describe("SupabaseShareStore — Faz 3 Story ve context", () => {
+  const withStories = (): ShareSnapshotInput => ({
+    ...input(),
+    stories: [
+      { id: "story-img", mediaType: "image", mediaUrl: `data:image/png;base64,${PNG}`, sortOrder: 0 },
+      { id: "story-vid", mediaType: "video", mediaUrl: `data:video/mp4;base64,${MP4}`, sortOrder: 1 },
+    ],
+    context: { brandId: "brand-a", projectId: "project-oct" },
+  });
+
+  it("Story görselini share-images, videosunu share-media'ya yükler; okurken imzalar", async () => {
+    const driver = fakeDriver();
+    const store = new SupabaseShareStore(driver, 30, () => TOKEN, now);
+    const created = await store.create(withStories());
+    expect(created.stories?.[0].mediaUrl.startsWith(`storage:shares/${TOKEN}/`)).toBe(true);
+    expect(created.stories?.[1].mediaUrl.startsWith(`storage:media/${TOKEN}/`)).toBe(true);
+    expect(created.stories?.[1].mediaUrl.endsWith(".mp4")).toBe(true);
+    expect(JSON.stringify(driver.rows.get(TOKEN)?.payload)).not.toContain("data:");
+    expect(driver.mediaUploads).toHaveLength(1);
+    const fetched = await store.get(TOKEN);
+    expect(fetched?.stories?.[0].mediaUrl).toContain("https://signed.test/shares/");
+    expect(fetched?.stories?.[1].mediaUrl).toContain("https://signed-media.test/media/");
+    expect(fetched?.context).toEqual({ brandId: "brand-a", projectId: "project-oct" });
+  });
+
+  it("peek medyayı imzalamadan geçerli snapshot döndürür; süresi dolmuşsa null", async () => {
+    const driver = fakeDriver();
+    let clock = now();
+    const store = new SupabaseShareStore(driver, 30, () => TOKEN, () => clock);
+    await store.create(withStories());
+    const peeked = await store.peek(TOKEN);
+    expect(peeked?.stories?.[0].mediaUrl).toContain("storage:shares/");
+    expect(peeked?.cells.map((cell) => cell.id)).toEqual(["a"]);
+    clock = new Date("2026-12-31T00:00:00.000Z");
+    expect(await store.peek(TOKEN)).toBeNull();
   });
 });

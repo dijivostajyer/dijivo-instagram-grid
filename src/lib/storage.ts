@@ -1,4 +1,4 @@
-import type { Brand, ExistingPost, PlannedPost, PostType } from "./types";
+import type { Brand, ExistingPost, PlannedPost, PostType, Story } from "./types";
 
 /**
  * Uygulama metaverisi kalıcılığı (MVP aşama 4).
@@ -57,14 +57,24 @@ export interface GridProject {
   brandId?: string | null;
   existingPosts: ExistingPost[];
   plannedPosts: PlannedPost[];
+  /** Ay bazlı Story'ler (Faz 1) */
+  stories?: Story[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isOptionalNumber(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isFinite(value));
+}
+
 function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
+}
+
+function isOptionalStringArray(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((item) => typeof item === "string"));
 }
 
 function isStringArray(value: unknown): boolean {
@@ -134,6 +144,8 @@ function isExistingPost(value: unknown): value is ExistingPost {
     isMediaType(value.mediaType) &&
     isOptionalString(value.videoUrl) &&
     isOptionalString(value.coverImageUrl) &&
+    isOptionalStringArray(value.extraImageUrls) &&
+    isOptionalNumber(value.gridOrder) &&
     typeof value.recencyIndex === "number" &&
     typeof value.pinned === "boolean" &&
     (value.pinnedOrder === undefined || typeof value.pinnedOrder === "number")
@@ -153,7 +165,9 @@ function isPlannedPost(value: unknown): value is PlannedPost {
     isMediaType(value.mediaType) &&
     isOptionalString(value.videoUrl) &&
     isOptionalString(value.coverImageUrl) &&
-    typeof value.planOrder === "number"
+    isOptionalStringArray(value.extraImageUrls) &&
+    typeof value.planOrder === "number" &&
+    isOptionalNumber(value.gridOrder)
   );
 }
 
@@ -390,11 +404,15 @@ export function toPersistableState(
   const persistPost = <T extends ExistingPost | PlannedPost>(post: T): T | null => {
     const imageUrl = resolveUrl(post.imageUrl);
     if (imageUrl === undefined) return null;
+    const extras = post.extraImageUrls
+      ?.map((url) => resolveUrl(url))
+      .filter((url): url is string => url !== undefined);
     return {
       ...post,
       imageUrl,
       videoUrl: resolveUrl(post.videoUrl),
       coverImageUrl: resolveUrl(post.coverImageUrl),
+      extraImageUrls: extras && extras.length > 0 ? extras : undefined,
     };
   };
 

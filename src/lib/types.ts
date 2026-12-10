@@ -14,6 +14,16 @@ export interface Highlight {
   imageUrl?: string;
 }
 
+/** Markaya bağlı, manuel yönetilen Instagram Story kaydı. */
+export interface Story {
+  id: string;
+  mediaType: "image" | "video";
+  mediaUrl: string;
+  createdAt: string;
+  sortOrder: number;
+  expiresAt?: string;
+}
+
 /** Marka bazlı hashtag grubu: caption'a tek tıkla eklenir. */
 export interface HashtagGroup {
   id: string;
@@ -60,6 +70,11 @@ export interface Post {
   id: string;
   /** Görselin URL'si */
   imageUrl: string;
+  /**
+   * Carousel: `imageUrl`'den sonra gelen ek fotoğraflar (sıralı). Tanımsız/boş =
+   * tek fotoğraf (eski kayıtlar değişmez). Grid'de yine tek hücre sayılır.
+   */
+  extraImageUrls?: string[];
   /** Erişilebilirlik için alternatif metin */
   alt?: string;
   /** Instagram 1:1 kırpmadan önceki görsel oranı */
@@ -77,6 +92,14 @@ export interface Post {
   videoUrl?: string;
   /** Reel kapak görseli URL'si (video yerine grid'de gösterilir). */
   coverImageUrl?: string;
+  /** Oynatılabilir video sağlanmadığında kullanılacak özgün Instagram bağlantısı. */
+  externalUrl?: string;
+  /**
+   * Sabitlenmemiş içeriklerin (planlanan + mevcut) proje içindeki ortak
+   * grid sırası. Tanımsızsa içerik eski kurala göre yerleşir (planlananlar
+   * planOrder ile, mevcutlar recencyIndex ile); bkz. `computeGrid`.
+   */
+  gridOrder?: number;
 }
 
 /** Instagram'da halihazırda yayında olan gönderi */

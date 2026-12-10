@@ -5,6 +5,7 @@ import { PhotoIcon, XMarkIcon } from "@heroicons/react/16/solid";
 
 import AppSidebar, { type AppView } from "@/components/AppSidebar";
 import AppTopbar from "@/components/AppTopbar";
+import BackupCenter from "@/components/BackupCenter";
 import BrandEditor from "@/components/BrandEditor";
 import CalendarView from "@/components/calendar/CalendarView";
 import BrandHub from "@/components/BrandHub";
@@ -13,6 +14,13 @@ import BulkCopyDialog from "@/components/BulkCopyDialog";
 import DashboardOverview from "@/components/DashboardOverview";
 import ExistingPostList from "@/components/ExistingPostList";
 import ExportWorkspace from "@/components/ExportWorkspace";
+import FeedbackCenter, { type FeedbackTargetLink } from "@/components/FeedbackCenter";
+import { createVideoPoster } from "@/lib/validators";
+import { appendGalleryImages, removeGalleryImage } from "@/lib/carousel";
+import { createHttpFeedbackCenterSource } from "@/lib/feedback-center-client";
+import { createHttpBackupSource } from "@/lib/backup/client";
+import { consumeRestoreNotice } from "@/lib/backup/restore-sync";
+import { resolveFeedbackNavigation } from "@/lib/feedback-center";
 import GridPreview from "@/components/GridPreview";
 import MonthlyProjects from "@/components/MonthlyProjects";
 import NewBrandModal from "@/components/NewBrandModal";
@@ -21,6 +29,8 @@ import PlannedPostSorter from "@/components/PlannedPostSorter";
 import PlannedUpload from "@/components/PlannedUpload";
 import PostModal from "@/components/PostModal";
 import SettingsPage from "@/components/SettingsPage";
+import SortableGrid from "@/components/SortableGrid";
+import StoryManager from "@/components/StoryManager";
 import ShareWorkspace from "@/components/ShareWorkspace";
 import { useShareController } from "@/components/SharePanel";
 import {
@@ -31,10 +41,15 @@ import type {
   CalendarItem,
 } from "@/lib/calendar-types";
 import { useCalendarStore } from "@/hooks/use-calendar-store";
+import { useFeedbackNotifications } from "@/hooks/use-feedback-notifications";
+import NotificationBell from "@/components/NotificationBell";
 import { resolveCalendarLink } from "@/lib/calendar-link";
 import { resolveLaunchTarget } from "@/lib/brand-ops";
 import { computeGrid, GRID_COLUMNS } from "@/lib/grid";
+import { gridCellMediaSrc } from "@/lib/grid-ratio";
+import { reorderGridPosts, reorderPlannedInGrid } from "@/lib/grid-reorder";
 import { monthLabel } from "@/lib/project-ops";
+import UploadProgressPanel from "@/components/UploadProgressPanel";
 import { type TypeFilter } from "@/lib/plan-stats";
 import {
   addExistingPost,
@@ -69,6 +84,8 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     plannedPosts,
     ready,
     syncError,
+    syncSettledTick,
+    isCloudSyncPending,
     brands,
     activeBrandId,
     createBrand,
@@ -80,6 +97,9 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     persistUpload,
     persistVideoUpload,
     resetToDefaults,
+    deleteBrand,
+    addStory,
+    deleteStory,
     projects,
     allProjects,
     activeProjectId,
@@ -87,10 +107,11 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     createProject,
     copyPostToProject,
     copyHighlightToBrand,
+    prepareForRemoteReload,
   } = usePersistedGrid();
   const [pinError, setPinError] = useState<string | null>(null);
   const [plannedError, setPlannedError] = useState<string | null>(null);
-  const [mediaTab, setMediaTab] = useState<"existing" | "planned">("existing");
+  const [mediaTab, setMediaTab] = useState<"existing" | "planned" | "stories">("existing");
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
   const [view, setView] = useState<AppView>("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -110,6 +131,10 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
   const calendar = useCalendarStore({
     brandId: activeBrandId ?? "",
     projectId: activeProjectId,
+    // Takvim API'si marka/planın bulutta kayıtlı olmasını ister; yeni kayıtlar eşitlenirken
+    // oluşan geçici 404 eşitleme bitince yeniden denenir (bkz. use-calendar-store).
+    isSyncPending: isCloudSyncPending,
+    syncSettledTick,
   });
 
   const grid = useMemo(
@@ -257,6 +282,41 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     }
   }
 
+  // R2: videoyu kaldır. Gönderi mevcut görseliyle (kapak veya otomatik kare)
+  // görselli Reel olarak kalır; kaldırılan video yaşam döngüsüyle temizlenir.
+  async function handleRemovePostVideo() {
+    if (selectedExisting) {
+      setExistingPosts((posts) =>
+        posts.map((post) => (post.id === selectedExisting.id ? { ...post, videoUrl: undefined, mediaType: undefined } : post)),
+      );
+    } else if (selectedPlanned) {
+      setPlannedPosts((posts) =>
+        posts.map((post) => (post.id === selectedPlanned.id ? { ...post, videoUrl: undefined, mediaType: undefined } : post)),
+      );
+    }
+  }
+
+  // R2: kapağı kaldır. Grid görseli videonun ilk karesinden (ayrı görsel)
+  // üretilir; üretilemezse kapak korunur ve anlaşılır hata verilir.
+  async function handleRemovePostCover() {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target?.videoUrl) throw new Error("Kapak kaldırılamadı: gönderide video yok.");
+    const poster = await createVideoPoster(target.videoUrl);
+    if (!poster) {
+      throw new Error("Kapak kaldırılamadı: videodan otomatik görsel alınamadı. Kapağı değiştirmeyi deneyin.");
+    }
+    await persistUpload(poster.url);
+    if (selectedExisting) {
+      setExistingPosts((posts) =>
+        posts.map((post) => (post.id === selectedExisting.id ? { ...post, imageUrl: poster.url, coverImageUrl: undefined } : post)),
+      );
+    } else if (selectedPlanned) {
+      setPlannedPosts((posts) =>
+        posts.map((post) => (post.id === selectedPlanned.id ? { ...post, imageUrl: poster.url, coverImageUrl: undefined } : post)),
+      );
+    }
+  }
+
   function handlePlannedPostTypeChange(id: string, postType: PostType) {
     setPlannedPosts((posts) => posts.map((post) => post.id === id ? { ...post, postType } : post));
   }
@@ -266,9 +326,29 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     setSelectedPostId((current) => (current === id ? null : current));
   }
 
+  // Grid üzerinde sürükle-bırak: sabitlenmişler kendi aralarında,
+  // sabitlenmemişler (planlanan + mevcut) tek ortak bölgede taşınır;
+  // geçersiz taşımada state değişmez. Yalnız sıra alanları (pinnedOrder /
+  // gridOrder ve tutarlılık için planOrder / recencyIndex) yeniden yazılır,
+  // içeriğin kaynağı korunur.
+  function handleReorderGrid(activeId: string, overId: string) {
+    const next = reorderGridPosts(existingPosts, plannedPosts, activeId, overId);
+    if (!next) return;
+    if (next.existingPosts !== existingPosts) setExistingPosts(next.existingPosts);
+    if (next.plannedPosts !== plannedPosts) setPlannedPosts(next.plannedPosts);
+  }
+
+  // Yan panel listesi: planlananlar gridde kapladıkları konumlara yeni
+  // sırayla yerleşir (ortak grid sırası korunur, mevcutlar yerinde kalır).
   function handleReorderPlanned(orderedIds: string[]) {
     setPlannedError(null);
-    setPlannedPosts((prev) => reorderPlannedPosts(prev, orderedIds));
+    const next = reorderPlannedInGrid(existingPosts, plannedPosts, orderedIds);
+    if (!next) {
+      setPlannedPosts((prev) => reorderPlannedPosts(prev, orderedIds));
+      return;
+    }
+    if (next.existingPosts !== existingPosts) setExistingPosts(next.existingPosts);
+    setPlannedPosts(next.plannedPosts);
   }
 
   const canPinMore = grid.pinnedCount < MAX_PINNED;
@@ -310,6 +390,30 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
         ),
       );
     }
+  }
+
+  // Carousel: ek fotoğrafları kalıcılaştırıp gönderinin galerisine ekler.
+  async function handleAddCarouselImages(urls: string[]) {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target || urls.length === 0) return;
+    for (const url of urls) await persistUpload(url);
+    const extras = appendGalleryImages(target, urls);
+    const apply = <T extends { id: string }>(posts: T[]): T[] =>
+      posts.map((post) => (post.id === target.id ? { ...post, extraImageUrls: extras } : post));
+    if (selectedExisting) setExistingPosts((posts) => apply(posts));
+    else setPlannedPosts((posts) => apply(posts));
+  }
+
+  // Carousel: galeriden fotoğraf çıkarır (ilk fotoğraf çıkarsa sıradaki ana görsel olur).
+  async function handleRemoveCarouselImage(index: number) {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target) return;
+    const next = removeGalleryImage(target, index);
+    if (!next) return;
+    const apply = <T extends { id: string }>(posts: T[]): T[] =>
+      posts.map((post) => (post.id === target.id ? { ...post, imageUrl: next.imageUrl, extraImageUrls: next.extraImageUrls } : post));
+    if (selectedExisting) setExistingPosts((posts) => apply(posts));
+    else setPlannedPosts((posts) => apply(posts));
   }
 
   // §16: gönderiyi başka bir aylık plana (aynı veya başka marka) kopyalar.
@@ -357,19 +461,16 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
   }
 
   async function handleReset() {
-    const confirmed = window.confirm(
-      "Tüm markalar, aylık planlar, görseller ve yüklenen dosyalar kalıcı olarak silinecek ve ilk açılış ekranına (marka oluşturma) dönülecek. Devam edilsin mi?",
-    );
-    if (!confirmed) return;
     await resetToDefaults();
     setPinError(null);
     setPlannedError(null);
     setSelectedPostId(null);
   }
 
-  // Export, UI'da görülen sırayı aynen almalı: grid cell'lerindeki imageUrl'ler.
+  // Export, UI'da görülen sırayı ve görseli aynen almalı: Reel'de kapak,
+  // diğerlerinde ana görsel (editörle aynı helper).
   const imageUrls = useMemo(
-    () => grid.cells.map((cell) => Promise.resolve(cell.post.imageUrl)),
+    () => grid.cells.map((cell) => Promise.resolve(gridCellMediaSrc(cell.post))),
     [grid],
   );
 
@@ -388,7 +489,11 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
   };
 
   // Bağlantı durumu kabukta tutulur: Paylaşım ekranından çıkınca kaybolmaz.
-  const shareController = useShareController(brand, grid);
+  const shareController = useShareController(brand, grid, {
+    stories: activeProject?.stories,
+    brandId: activeBrandId || undefined,
+    projectId: activeProjectId || undefined,
+  });
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -421,6 +526,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
 
   function navigate(next: AppView) {
     setView(next);
+    setFeedbackFocus(null);
     setSidebarOpen(false);
   }
 
@@ -455,6 +561,51 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     setView("planner");
   }
 
+  const feedbackSource = useMemo(() => createHttpFeedbackCenterSource(), []);
+  const backupSource = useMemo(() => createHttpBackupSource(), []);
+  // Geri yükleme sonrası yeniden yüklenen sayfada tek seferlik bildirim.
+  const [restoreNotice, setRestoreNotice] = useState(false);
+  useEffect(() => {
+    if (consumeRestoreNotice()) setRestoreNotice(true);
+  }, []);
+
+  /** Geri yükleme bitti: otomatik kaydı durdur, yerel önbelleği temizle, buluttan yeniden yükle. */
+  async function handleRestored(epoch: string) {
+    await prepareForRemoteReload(epoch);
+    window.location.reload();
+  }
+  // Faz 5: okunmamış geri bildirim rozeti ve son bildirimler (60 sn yoklama,
+  // sekme gizliyken durur). Kaynak share_feedback.read_at.
+  const notifications = useFeedbackNotifications(feedbackSource, { enabled: ready && brands.length > 0 });
+  const [feedbackFocus, setFeedbackFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const [feedbackReloadKey, setFeedbackReloadKey] = useState(0);
+
+  /** Bildirime tıklama: Geri Dönüşler açılır, yalnız o kayıt okundu olur. */
+  function openNotification(id: string) {
+    setFeedbackFocus({ id, nonce: Date.now() });
+    setView("feedback");
+    setSidebarOpen(false);
+  }
+
+  async function markAllNotificationsRead() {
+    await notifications.markAllRead();
+    setFeedbackReloadKey((key) => key + 1);
+  }
+
+  // Geri Dönüşler → "Projeye Git": ilgili markanın aylık planını Grid
+  // Planner'da açar; Post/Reel hâlâ plandaysa modalı, Story için Story
+  // sekmesini açar. Plan silinmişse hiçbir şey değişmez.
+  function handleOpenFeedbackTarget(target: FeedbackTargetLink) {
+    const navigation = resolveFeedbackNavigation(allProjects, target);
+    if (!navigation) return;
+    if (navigation.brandId) selectBrand(navigation.brandId);
+    selectProject(navigation.projectId);
+    setSelectedPostId(navigation.postId);
+    if (navigation.openStories) setMediaTab("stories");
+    setView("planner");
+    setSidebarOpen(false);
+  }
+
   // §4: "Markayı Aç" — aktif markayı seçer; hook aynı
   // zamanda o markanın en son güncellenmiş planını
   // seçer (başka markanın projesi asla seçilmez) ve
@@ -475,14 +626,14 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     );
   }
   if (brands.length === 0 || !activeBrandId) {
-    return <Onboarding onCreate={createBrand} />;
+    return <Onboarding onCreate={createBrand} userEmail={userEmail} onLogout={onLogout} />;
   }
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] text-neutral-900">
       <div className="lg:flex">
         <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">
-          <AppSidebar view={view} onNavigate={navigate} />
+          <AppSidebar view={view} onNavigate={navigate} badges={{ feedback: notifications.count }} />
         </aside>
 
         <div className="min-w-0 flex-1">
@@ -504,9 +655,31 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
         onOpenSidebar={() => setSidebarOpen(true)}
         userEmail={userEmail}
         onLogout={onLogout}
+        notifications={
+          <NotificationBell
+            count={notifications.count}
+            items={notifications.items}
+            loaded={notifications.loaded}
+            error={notifications.error}
+            brands={brands}
+            projects={allProjects}
+            onOpenItem={openNotification}
+            onViewAll={() => navigate("feedback")}
+            onMarkAllRead={markAllNotificationsRead}
+          />
+        }
           />
 
           <main className="px-4 py-6 sm:px-6 lg:py-8">
+            {restoreNotice ? (
+              <div role="status" className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+                <span className="min-w-0 flex-1">Geri yükleme tamamlandı.</span>
+                <button type="button" onClick={() => setRestoreNotice(false)} aria-label="Bildirimi kapat" className="shrink-0 rounded p-0.5 hover:bg-black/5">
+                  <XMarkIcon className="size-4" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+            <UploadProgressPanel />
             {syncError ? (
               <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
                 {syncError}
@@ -541,6 +714,8 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
             {view === "plans" ? (
               <MonthlyProjects
                 projects={projects}
+                brandId={activeBrandId ?? undefined}
+                loading={!ready}
                 activeProjectId={activeProjectId}
                 shareLink={shareController.link}
                 onOpen={openProject}
@@ -645,6 +820,18 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                     >
                       Planlanan <span className="text-neutral-400">{plannedPosts.length}</span>
                     </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mediaTab === "stories"}
+                      onClick={() => {
+                        setMediaTab("stories");
+                        handleExitSelectionMode();
+                      }}
+                      className={`-mb-px border-b-2 px-3 py-2 font-medium ${mediaTab === "stories" ? "border-sky-700 text-neutral-900" : "border-transparent text-neutral-500 hover:text-neutral-900"}`}
+                    >
+                      Story <span className="text-neutral-400">{activeProject?.stories?.length ?? 0}</span>
+                    </button>
                   </div>
                   {mediaTab === "existing" ? (
                     <div className="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="İçerik türü filtresi">
@@ -707,6 +894,13 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                       </div>
                     ) : null}
                     </>
+                  ) : mediaTab === "stories" ? (
+                    <StoryManager
+                      stories={activeProject?.stories}
+                      projectLabel={activeProject ? monthLabel(activeProject.month, activeProject.year) : null}
+                      onAdd={addStory}
+                      onDelete={deleteStory}
+                    />
                   ) : (
                     <section>
                       <PlannedUpload onUpload={handlePlannedUpload} />
@@ -762,26 +956,16 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                       Sabitlenmiş gönderi limiti dolu. Yeni bir pin için önce birini kaldırın.
                     </p>
                   )}
-                  {grid.cells.length === 0 ? (
-                    <div className="grid min-h-96 place-items-center rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
-                      <div>
-                        <PhotoIcon className="mx-auto mb-3 size-6 text-neutral-400" aria-hidden="true" />
-                        <h3 className="font-semibold">Grid henüz boş</h3>
-                        <p className="mt-1 max-w-xs text-sm text-neutral-500">
-                          Sol panelden mevcut veya planlanan bir görsel ekleyerek başlayın.
-                        </p>
-                      </div>
-                    </div>
-                  ) : (
-                    <GridPreview
-                      brand={brand}
-                      result={grid}
-                      selectedPostId={selectedPostId}
-                      onSelectPost={setSelectedPostId}
-                    />
-                  )}
+                  <GridPreview
+                    brand={brand}
+                    result={grid}
+                    selectedPostId={selectedPostId}
+                    onSelectPost={setSelectedPostId}
+                    stories={activeProject?.stories}
+                    renderGrid={(args) => <SortableGrid {...args} onReorder={handleReorderGrid} />}
+                  />
                   <p className="mt-3 text-sm text-neutral-500">
-                    Görseller Instagram profilindeki gibi merkezden 1:1 kırpılır ({GRID_COLUMNS} sütun).
+                    Görseller merkezden kırpılır: Post ve Reel 4:5 ({GRID_COLUMNS} sütun).
                   </p>
                 </section>
               </div>
@@ -794,6 +978,19 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                 onChange={setBrand}
                 brands={brands}
                 onCopyHighlight={copyHighlightToBrand}
+                onDelete={async () => { await deleteBrand(activeBrandId); setView("brands"); }}
+              />
+            ) : null}
+
+            {view === "feedback" ? (
+              <FeedbackCenter
+                source={feedbackSource}
+                brands={brands}
+                projects={allProjects}
+                onOpenTarget={handleOpenFeedbackTarget}
+                focus={feedbackFocus}
+                onReadChange={notifications.applyRead}
+                reloadKey={feedbackReloadKey}
               />
             ) : null}
 
@@ -815,8 +1012,12 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
               />
             ) : null}
 
+            {view === "backups" ? (
+              <BackupCenter source={backupSource} onRestored={handleRestored} />
+            ) : null}
+
             {view === "settings" ? (
-              <SettingsPage projectCount={projects.length} onReset={() => void handleReset()} />
+              <SettingsPage projectCount={projects.length} onReset={handleReset} />
             ) : null}
           </main>
         </div>
@@ -858,6 +1059,10 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                 : undefined
           }
           onChangeImage={handleChangePostImage}
+          onAddCarouselImages={handleAddCarouselImages}
+          onRemoveCarouselImage={handleRemoveCarouselImage}
+          onRemoveVideo={handleRemovePostVideo}
+          onRemoveCover={handleRemovePostCover}
           onChangeVideo={handleChangePostVideo}
           onChangeCover={handleChangePostCover}
           onCopy={handleCopyPost}
@@ -956,7 +1161,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
             >
               <XMarkIcon className="size-4" aria-hidden="true" />
             </button>
-            <AppSidebar view={view} onNavigate={navigate} />
+            <AppSidebar view={view} onNavigate={navigate} badges={{ feedback: notifications.count }} userEmail={userEmail} onLogout={onLogout} />
           </div>
         </div>
       ) : null}

@@ -14,10 +14,29 @@ import type { Brand } from "@/lib/types";
  */
 export default function Onboarding({
   onCreate,
+  userEmail,
+  onLogout,
 }: {
   onCreate: (input: NewBrandInput) => Brand | null;
+  /** Oturum sahibinin e-postası (yalnız bilgi amaçlı gösterilir). */
+  userEmail?: string;
+  /** Verilirse markasız ekranda da oturumu kapatma yolu sunulur. */
+  onLogout?: () => void;
 }) {
   return (
+    <>
+    {onLogout && (
+      <header className="flex h-14 items-center justify-end gap-3 px-4">
+        {userEmail && <span className="max-w-[12rem] truncate text-sm text-neutral-500">{userEmail}</span>}
+        <button
+          type="button"
+          onClick={onLogout}
+          className="inline-flex h-10 min-w-11 items-center justify-center rounded-lg px-3 text-sm text-neutral-600 underline underline-offset-2 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-600"
+        >
+          Çıkış
+        </button>
+      </header>
+    )}
     <div className="grid min-h-[calc(100vh-3.5rem)] place-items-center px-4 py-10">
       <div className="w-full max-w-md">
         <div className="mb-8 text-center">
@@ -50,5 +69,6 @@ export default function Onboarding({
         </div>
       </div>
     </div>
+    </>
   );
 }

@@ -136,6 +136,51 @@ describe("paylaşım hattı — idb: görsel → private storage", () => {
   });
 });
 
+describe("paylaşım hattı — carousel ek fotoğrafları", () => {
+  it("1, 2 ve 10 görsel: ek fotoğraflar storage'a taşınır, sıra create ve okumada korunur", async () => {
+    const restore = stubBtoa();
+    try {
+      const map: Record<string, { bytes: Uint8Array; mime: "image/png" }> = {};
+      const mk = (id: string, count: number): ExistingPost => {
+        const urls = Array.from({ length: count }, (_, i) => `idb:${id}-${i}`);
+        // Bayt-özdeş görseller hücre içinde tek nesneye indirgenir; her fotoğraf benzersiz olsun.
+        urls.forEach((url, i) => { map[url] = { bytes: new Uint8Array([...PNG_BYTES, i, id.charCodeAt(1)]), mime: "image/png" }; });
+        return {
+          id, source: "mevcut", imageUrl: urls[0], alt: id, recencyIndex: Number(id.slice(1)), pinned: false,
+          postType: count === 1 ? "post" : "carousel", extraImageUrls: count > 1 ? urls.slice(1) : undefined,
+        };
+      };
+      const posts = [mk("c0", 1), mk("c1", 2), mk("c2", 10)];
+      const prepared = await prepareShareInput(BRAND, computeGrid(posts, []), { reader: readerFor(map) });
+      expect(findLocalMediaRefs(prepared)).toEqual([]);
+
+      const driver = fakeDriver();
+      const shareStore = store(driver);
+      const created = await shareStore.create(prepared);
+      expect(driver.uploads).toHaveLength(1 + 2 + 10); // her fotoğraf bir kez
+      expect(findLocalMediaRefs(created)).toEqual([]);
+
+      const read = await shareStore.get(created.token);
+      const byId = new Map(read!.cells.map((cell) => [cell.id, cell]));
+      expect(byId.get("c0")?.extraImageUrls).toBeUndefined(); // tek fotoğraf: alan yok
+      expect(byId.get("c1")?.extraImageUrls).toHaveLength(1);
+      const ten = byId.get("c2")!;
+      expect(ten.extraImageUrls).toHaveLength(9);
+      // Sıra: create'te yüklenen yol numaraları (storagePath index) artan sırada; imzalı URL'ler aynı sırada.
+      const createdTen = created.cells.find((cell) => cell.id === "c2")!;
+      expect(ten.extraImageUrls).toEqual(createdTen.extraImageUrls!.map((url) => `https://signed.test/${url.slice("storage:".length)}`));
+      // Yol: shares/<token>/<index base36>-<rastgele>.<uzantı>; yükleme sırası = carousel sırası.
+      const indices = [createdTen.imageUrl, ...createdTen.extraImageUrls!].map((url) => parseInt(/\/([0-9a-z]+)-[^/]+$/.exec(url)![1], 36));
+      expect(indices).toHaveLength(10);
+      expect(indices).toEqual([...indices].sort((a, b) => a - b));
+      expect(new Set(indices).size).toBe(10);
+      expect(ten.extraImageUrls!.every((url) => /^https:\/\/signed\.test\//.test(url))).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("paylaşım hattı — idb-video: reel → private share-media", () => {
   it("reel kapağı share-images'a, WebM videosu share-media'ya yüklenir", async () => {
     const restore = stubBtoa();

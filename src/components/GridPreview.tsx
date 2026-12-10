@@ -1,25 +1,24 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
-  BookmarkIcon,
-  ClockIcon,
   GlobeAltIcon,
   MoonIcon,
-  PlayIcon,
-  RectangleStackIcon,
   SunIcon,
   VideoCameraIcon,
   Squares2X2Icon,
 } from "@heroicons/react/16/solid";
+import GridCellView, { type GridCellStatus, type GridRenderArgs } from "./GridCellView";
+import StoryViewer, { type StoryFooterControls } from "./StoryViewer";
 
-import type { Brand, GridResult } from "@/lib/types";
+import type { Brand, GridResult, Story } from "@/lib/types";
 import {
   useInstagramPreviewTheme,
   type IgPreviewTheme,
 } from "@/lib/ig-preview-theme";
 
 type PreviewTab = "post" | "reels";
+type StoryViewerFooter = (story: Story, controls: StoryFooterControls) => ReactNode;
 
 const tabLabels: Record<PreviewTab, string> = {
   post: "POST",
@@ -30,129 +29,38 @@ function formatCount(value: number): string {
   return value.toLocaleString("tr-TR");
 }
 
-function GridCellView({
-  cell,
-  dark,
-  onError,
-  onSelect,
-  selected,
-}: {
-  cell: GridResult["cells"][number];
-  dark: boolean;
-  onError?: (id: string) => void;
-  onSelect?: (id: string) => void;
-  selected?: boolean;
-}) {
-  const { post, pinned } = cell;
-  // Reel: kapak görseli varsa onu göster; yoksa ana görsel
-  // (güvenli fallback — eski reel kayıtları bozulmaz, §4).
-  const mediaSrc =
-    post.mediaType === "video" && post.coverImageUrl
-      ? post.coverImageUrl
-      : post.imageUrl;
-  const [status, setStatus] = useState<"loading" | "loaded" | "error">(
-    "loading",
-  );
-  const imgRef = useRef<HTMLImageElement>(null);
-
-  // Önbellekten gelen görseller React onLoad bağlanmadan yüklenmiş olabilir;
-  // mount sonrası complete durumunu kontrol et.
-  useEffect(() => {
-    const img = imgRef.current;
-    if (!img || !img.complete) return;
-    setStatus(img.naturalWidth > 0 ? "loaded" : "error");
-  }, []);
-
-  const placeholderBg = dark ? "bg-neutral-900" : "bg-neutral-100";
-  const ringTheme = dark ? "hover:ring-white/25" : "hover:ring-black/20";
-
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect?.(post.id)}
-      aria-label={`${post.alt}${selected ? ", seçili" : ""}`}
-      className={`group relative aspect-square overflow-hidden text-left outline-none transition duration-200 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-600 ${
-        selected
-          ? "ring-2 ring-inset ring-sky-600"
-          : `hover:z-10 hover:ring-2 hover:ring-inset ${ringTheme}`
-      }`}
-    >
-      {status === "loading" ? (
-        <div
-          className={`absolute inset-0 flex items-center justify-center ${placeholderBg}`}
-        >
-          <span className={`text-xs ${dark ? "text-neutral-500" : "text-neutral-400"}`}>
-            Yükleniyor…
-          </span>
-        </div>
-      ) : null}
-      {status === "error" ? (
-        <div
-          className={`absolute inset-0 flex items-center justify-center ${placeholderBg} p-2 text-center`}
-        >
-          <span className="text-xs text-red-500">Görsel yüklenemedi</span>
-        </div>
-      ) : null}
-      {/* Instagram 1:1 kırpma: object-cover ile merkezden kırpılır; orijinal dosya değişmez */}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        ref={imgRef}
-        src={mediaSrc}
-        alt={post.alt ?? "Gönderi görseli"}
-        className={`h-full w-full object-cover transition-opacity duration-200 ${
-          status === "loaded" ? "opacity-100" : "opacity-0"
-        }`}
-        loading="lazy"
-        onLoad={() => setStatus("loaded")}
-        onError={() => {
-          setStatus("error");
-          onError?.(post.id);
-        }}
-      />
-      {pinned ? (
-        <span
-          className="absolute left-2 top-2 inline-flex size-6 items-center justify-center rounded-full bg-black/70 text-white"
-          title="Sabitlenmiş gönderi"
-        >
-          <BookmarkIcon className="size-3.5" aria-hidden="true" />
-        </span>
-      ) : null}
-      {post.source === "planlanan" ? (
-        <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-sky-700 px-2 py-1 text-[11px] font-medium text-white shadow-sm">
-          <ClockIcon className="size-3" aria-hidden="true" />
-          Plan
-        </span>
-      ) : null}
-      {post.postType === "reel" ? (
-        <span className="absolute right-2 top-2 rounded-full bg-black/70 p-1 text-white" title="Reel">
-          <PlayIcon className="size-3" aria-hidden="true" />
-        </span>
-      ) : null}
-      {post.postType === "carousel" ? (
-        <span className="absolute right-2 top-2 rounded-full bg-black/70 p-1 text-white" title="Carousel">
-          <RectangleStackIcon className="size-3" aria-hidden="true" />
-        </span>
-      ) : null}
-    </button>
-  );
-}
-
 export default function GridPreview({
   brand,
   result,
   onImageError,
   onSelectPost,
   selectedPostId,
+  stories,
+  renderGrid,
+  renderStoryFooter,
+  cellStatus,
 }: {
   brand: Brand;
   result: GridResult;
   onImageError?: (id: string) => void;
   onSelectPost?: (id: string) => void;
   selectedPostId?: string | null;
+  stories?: Story[];
+  /**
+   * Verilirse tam grid (POST sekmesi) bununla çizilir; editör sürüklenebilir
+   * SortableGrid'i verir. Share vermez ve dnd-kit hiç yüklenmez.
+   */
+  renderGrid?: (args: GridRenderArgs) => ReactNode;
+  /** Paylaşım ekranı: Story görüntüleyicide aktif Story için geri bildirim alanı. */
+  renderStoryFooter?: StoryViewerFooter;
+  /** Paylaşım ekranı: hücrenin son geri bildirim durumu (rozet). */
+  cellStatus?: (cell: GridResult["cells"][number]) => GridCellStatus | undefined;
 }) {
   const [theme, toggleTheme] = useInstagramPreviewTheme();
   const dark = theme === "dark";
   const [tab, setTab] = useState<PreviewTab>("post");
+  const [storyOpen, setStoryOpen] = useState(false);
+  const activeStories = (stories ?? []).filter((story) => !story.expiresAt || Date.parse(story.expiresAt) > Date.now());
 
   const postCount = brand.postCount ?? result.cells.length;
   const reelCells = result.cells.filter((cell) => cell.post.postType === "reel");
@@ -180,23 +88,14 @@ export default function GridPreview({
     >
       {/* Profil başlığı (§14: gerçek Instagram profili görünümü) */}
       <header className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:p-6">
-        {brand.profileImageUrl ? (
+        {activeStories.length ? (
+          <button type="button" onClick={() => setStoryOpen(true)} aria-label={`${brand.name} Story'lerini aç`} className={`shrink-0 rounded-full bg-gradient-to-tr from-yellow-400 via-pink-500 to-violet-500 p-[3px] ${highlightRing(theme)} ring-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600`}>
+            {brand.profileImageUrl ? <img src={brand.profileImageUrl} alt={`${brand.name} profil görseli`} className="h-16 w-16 rounded-full object-cover sm:h-24 sm:w-24" /> : <span className={`flex h-16 w-16 items-center justify-center rounded-full text-xl font-medium sm:h-24 sm:w-24 ${dark ? "bg-neutral-800" : "bg-neutral-200"}`}>{brand.name.charAt(0)}</span>}
+          </button>
+        ) : brand.profileImageUrl ? (
           /* eslint-disable-next-line @next/next/no-img-element */
-          <img
-            src={brand.profileImageUrl}
-            alt={`${brand.name} profil görseli`}
-            className="h-16 w-16 shrink-0 rounded-full object-cover outline-1 -outline-offset-1 outline-black/10 sm:h-24 sm:w-24"
-          />
-        ) : (
-          <div
-            aria-hidden="true"
-            className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-full text-xl font-medium sm:h-24 sm:w-24 ${
-              dark ? "bg-neutral-800" : "bg-neutral-200"
-            }`}
-          >
-            {brand.name.charAt(0)}
-          </div>
-        )}
+          <img src={brand.profileImageUrl} alt={`${brand.name} profil görseli`} className="h-16 w-16 shrink-0 rounded-full object-cover outline-1 -outline-offset-1 outline-black/10 sm:h-24 sm:w-24" />
+        ) : <div aria-hidden="true" className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-full text-xl font-medium sm:h-24 sm:w-24 ${dark ? "bg-neutral-800" : "bg-neutral-200"}`}>{brand.name.charAt(0)}</div>}
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-3">
             <h2 className={`truncate text-xl font-semibold tracking-tight ${textPrimary}`}>
@@ -255,6 +154,16 @@ export default function GridPreview({
               {brand.website}
             </a>
           ) : null}
+          {brand.username ? (
+            <a
+              href={`https://www.instagram.com/${encodeURIComponent(brand.username)}/`}
+              target="_blank"
+              rel="noreferrer"
+              className={`mt-1 block text-sm font-medium text-sky-700 hover:underline dark:text-sky-400`}
+            >
+              Instagram profilini aç
+            </a>
+          ) : null}
         </div>
       </header>
 
@@ -292,6 +201,7 @@ export default function GridPreview({
           ))}
         </div>
       ) : null}
+      {storyOpen ? <StoryViewer brand={brand} stories={activeStories} onClose={() => setStoryOpen(false)} footer={renderStoryFooter} /> : null}
 
       {/* Post / Reels sekmeleri (§14) */}
       <div
@@ -336,7 +246,19 @@ export default function GridPreview({
       </div>
 
       {/* Izgara (§14: 3 sütun) */}
-      {visibleCells.length ? (
+      {visibleCells.length && renderGrid && tab === "post" ? (
+        renderGrid({
+          cells: visibleCells,
+          className: `mt-3 grid grid-cols-3 gap-px px-1 ${separator}`,
+          cellProps: (cell) => ({
+            dark,
+            onError: onImageError,
+            onSelect: onSelectPost,
+            selected: selectedPostId === cell.post.id,
+            feedbackStatus: cellStatus?.(cell),
+          }),
+        })
+      ) : visibleCells.length ? (
         <div className={`mt-3 grid grid-cols-3 gap-px px-1 ${separator}`}>
           {visibleCells.map((cell) => (
             <GridCellView
@@ -346,13 +268,15 @@ export default function GridPreview({
               onError={onImageError}
               onSelect={onSelectPost}
               selected={selectedPostId === cell.post.id}
+              feedbackStatus={cellStatus?.(cell)}
             />
           ))}
         </div>
       ) : (
-        <p className={`px-4 py-10 text-center text-sm ${textMuted}`}>
-          {tab === "reels" ? "Bu profilde reel yok." : "Henüz gönderi yok."}
-        </p>
+        <div className={`px-4 py-10 text-center ${textMuted}`}>
+          <p className="text-sm font-semibold">{tab === "reels" ? "Bu profilde reel yok." : "Henüz gönderi eklenmedi."}</p>
+          {tab === "post" ? <p className="mx-auto mt-1 max-w-sm text-sm">Instagram’dan gönderi içe aktarabilir veya manuel olarak yeni gönderi ekleyebilirsiniz.</p> : null}
+        </div>
       )}
 
       <p className={`mt-4 px-4 pb-4 text-sm ${textMuted}`}>

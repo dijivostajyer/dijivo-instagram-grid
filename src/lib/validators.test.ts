@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_IMAGE_BYTES,
   MAX_VIDEO_BYTES,
+  getMediaSizeAdvisory,
   loadVideoFile,
   looksLikeMp4,
   looksLikeWebm,
@@ -92,7 +93,7 @@ describe("reel video doğrulama (§3/§22)", () => {
     expect(looksLikeWebm(bytesOf([0x1a, 0x45]))).toBe(false);
   });
 
-  it("MP4/WebM kabul edilir; boyut sınırı 100 MB (§22: video size limit)", () => {
+  it("MP4/WebM kabul edilir; boyut sınırı 50 MB (varsayılan; Free plan genel limiti) (§22: video size limit)", () => {
     expect(validateVideoFile(fakeVideoFile("video/mp4", 1000)).ok).toBe(true);
     expect(validateVideoFile(fakeVideoFile("video/webm", 1000)).ok).toBe(true);
     expect(
@@ -106,7 +107,7 @@ describe("reel video doğrulama (§3/§22)", () => {
   });
 
   it("desteklenmeyen video türü ve boş dosya reddedilir", () => {
-    const wrongType = validateVideoFile(fakeVideoFile("video/quicktime", 1000));
+    const wrongType = validateVideoFile(fakeVideoFile("video/x-msvideo", 1000));
     expect(wrongType.ok).toBe(false);
     if (!wrongType.ok) expect(wrongType.error).toContain("Desteklenmeyen");
     const empty = validateVideoFile(fakeVideoFile("video/mp4", 0));
@@ -154,5 +155,71 @@ describe("reel video doğrulama (§3/§22)", () => {
     await expect(loadVideoFile(wrongType)).rejects.toThrow(
       "Desteklenmeyen dosya türü",
     );
+  });
+});
+
+describe("getMediaSizeAdvisory (engellemeyen boyut önerisi)", () => {
+  it("1080×1350 Post ve 1080×1920 Reel için uyarı üretmez", () => {
+    expect(getMediaSizeAdvisory(1080, 1350, "post")).toBeNull();
+    expect(getMediaSizeAdvisory(1080, 1920, "reel")).toBeNull();
+    expect(getMediaSizeAdvisory(2160, 2700, "post")).toBeNull(); // aynı oran, 2x
+  });
+
+  it("farklı oranda önerilen boyutu söyler", () => {
+    expect(getMediaSizeAdvisory(1080, 1080, "post")).toContain("1080 × 1350 px (4:5)");
+    expect(getMediaSizeAdvisory(1080, 1350, "reel")).toContain("1080 × 1920 px (9:16)");
+  });
+
+  it("boyut bilinmiyorsa sessizdir", () => {
+    expect(getMediaSizeAdvisory(undefined, undefined, "post")).toBeNull();
+    expect(getMediaSizeAdvisory(0, 0, "reel")).toBeNull();
+  });
+});
+
+describe("getMediaSizeAdvisory – düşük çözünürlük", () => {
+  it("oran doğru ama genişlik 1080'den küçükse çözünürlük uyarısı verir", () => {
+    expect(getMediaSizeAdvisory(540, 675, "post")).toContain("çözünürlük düşük");
+    expect(getMediaSizeAdvisory(720, 1280, "reel")).toContain("çözünürlük düşük");
+  });
+  it("1080 ve üzeri doğru oranda uyarı yok", () => {
+    expect(getMediaSizeAdvisory(1080, 1350, "post")).toBeNull();
+    expect(getMediaSizeAdvisory(2160, 3840, "reel")).toBeNull();
+  });
+});
+
+describe("MOV (iPhone/QuickTime) desteği", () => {
+  it("video/quicktime kabul edilir", () => {
+    expect(validateVideoFile(fakeVideoFile("video/quicktime", 1000)).ok).toBe(true);
+  });
+
+  it(".mov uzantılı dosya (boş MIME) kabul edilir", () => {
+    const file = { type: "", size: 1000, name: "Klip.MOV" } as unknown as File;
+    expect(validateVideoFile(file).ok).toBe(true);
+  });
+
+  it(".mov ama MIME başka bir tür (ör. text/plain) reddedilir", () => {
+    const file = { type: "text/plain", size: 1000, name: "Klip.mov" } as unknown as File;
+    expect(validateVideoFile(file).ok).toBe(false);
+  });
+
+  it("boş MOV ve boyut sınırını aşan MOV reddedilir", () => {
+    expect(validateVideoFile(fakeVideoFile("video/quicktime", 0)).ok).toBe(false);
+    const big = validateVideoFile(fakeVideoFile("video/quicktime", 50 * 1024 * 1024 + 1));
+    expect(big.ok).toBe(false);
+    if (!big.ok) expect(big.error).toContain("50 MB");
+  });
+
+  it("gerçek içerik kontrolü: ftyp'li ve eski stil (moov/mdat/wide) MOV geçer, düz metin geçmez", async () => {
+    const mk = (bytes: number[] | string, type: string) => new Blob([typeof bytes === "string" ? bytes : new Uint8Array(bytes)], { type });
+    const atom = (name: string) => [0, 0, 0, 20, ...name.split("").map((c) => c.charCodeAt(0)), 0, 0, 0, 0, 0, 0, 0, 0];
+    expect(await verifyVideoBytes(mk(atom("ftyp"), "video/quicktime"))).toBe(true);
+    expect(await verifyVideoBytes(mk(atom("moov"), "video/quicktime"))).toBe(true);
+    expect(await verifyVideoBytes(mk(atom("wide"), ""))).toBe(true);
+    expect(await verifyVideoBytes(mk("düz metin, video değil", "video/quicktime"))).toBe(false);
+  });
+
+  it("mp4 olarak etiketli ama moov ile başlayan dosya (ftyp yok) mp4 için reddedilir", async () => {
+    const bytes = new Uint8Array([0, 0, 0, 20, 109, 111, 111, 118, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(await verifyVideoBytes(new Blob([bytes], { type: "video/mp4" }))).toBe(false);
   });
 });
