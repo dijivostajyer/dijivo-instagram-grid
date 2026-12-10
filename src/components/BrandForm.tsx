@@ -225,7 +225,7 @@ export default function BrandForm({
           </button>
         </div>
         <p className="mt-1 text-xs text-neutral-500">
-          Instagram bilgilerini getirmek 3–4 dakika sürebilir.
+          Instagram bilgilerini getirmek genellikle 10–20 saniye sürer.
         </p>
         {importWarning && (
           <p className="mt-1 text-xs text-amber-700">{importWarning}</p>

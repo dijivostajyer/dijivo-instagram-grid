@@ -4,6 +4,7 @@ import {
   BUCKET_MAX_VIDEO_BYTES,
   DEFAULT_MAX_VIDEO_MB,
   buildMediaObjectPath,
+  isInstagramObjectId,
   isSafePurpose,
   normalizeUploadMime,
   RESUMABLE_CHUNK_BYTES,
@@ -68,5 +69,22 @@ describe("media-upload-policy", () => {
 
   it("nesne yolu her zaman kullanıcı kimliğiyle başlar", () => {
     expect(buildMediaObjectPath("u1", "b/video", "mp4", "id")).toBe("u1/b/video/id.mp4");
+  });
+
+  it("Instagram nesne kimliği yalnız `ig-` + 32 küçük onaltılık hanedir", () => {
+    expect(isInstagramObjectId(`ig-${"0123456789abcdef".repeat(2)}`)).toBe(true);
+    for (const value of [
+      undefined, null, 1, {}, [], "", "ig-", `ig-${"a".repeat(31)}`, `ig-${"a".repeat(33)}`, `ig-${"A".repeat(32)}`,
+      `ig-${"z".repeat(32)}`, `ig-${"a".repeat(32)}\n`, `ig-${"a".repeat(32)}.mp4`, `../ig-${"a".repeat(32)}`, `ig-${"a".repeat(16)}/${"a".repeat(15)}`,
+    ]) {
+      expect(isInstagramObjectId(value), JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it("gerçek instagramMediaObjectId çıktısı bu biçime uyar (istemci ve sunucu aynı kuralı paylaşır)", async () => {
+    const { instagramMediaObjectId } = await import("./instagram/import-media");
+    const id = await instagramMediaObjectId("https://scontent-ist1-1.cdninstagram.com/o1/v/t16/f2/m86/reel.mp4?oh=sig&oe=7fffffff");
+    expect(isInstagramObjectId(id)).toBe(true);
+    expect(await instagramMediaObjectId("https://scontent-fra3-2.cdninstagram.com/o1/v/t16/f2/m86/reel.mp4?oh=other&oe=6fffffff")).toBe(id);
   });
 });

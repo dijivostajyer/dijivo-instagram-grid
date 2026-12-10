@@ -77,7 +77,19 @@ export function isSafePurpose(purpose: unknown): purpose is string {
   );
 }
 
-/** Nesne yolu: `<userId>/<purpose>/<uuid>.<ext>` — ilk segment her zaman oturum sahibidir. */
+const INSTAGRAM_OBJECT_ID_PATTERN = /^ig-[0-9a-f]{32}$/;
+
+/**
+ * İçe aktarılan Instagram medyasının sabit nesne kimliği: `ig-` + kaynak yolunun SHA-256
+ * özetinin ilk 32 onaltılık hanesi (bkz. `instagramMediaObjectId`). İstemcinin nesne adını
+ * belirleyebildiği TEK biçim budur; başka her değer (yol ayracı, nokta, büyük harf, farklı
+ * uzunluk) reddedilir.
+ */
+export function isInstagramObjectId(value: unknown): value is string {
+  return typeof value === "string" && INSTAGRAM_OBJECT_ID_PATTERN.test(value);
+}
+
+/** Nesne yolu: `<userId>/<purpose>/<uuid | ig-kimlik>.<ext>` — ilk segment her zaman oturum sahibidir. */
 export function buildMediaObjectPath(userId: string, purpose: string, extension: string, id: string): string {
   return `${userId}/${purpose}/${id}.${extension}`;
 }

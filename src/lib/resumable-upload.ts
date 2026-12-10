@@ -58,10 +58,20 @@ function bodyOf(error: unknown): string {
   }
 }
 
+/**
+ * Storage "nesne zaten var" yanıtı (x-upsert=false iken aynı yolda tamamlanmış nesne). Sabit yollu
+ * yüklemede bu bir hata değil, içeriğin daha önce (ör. başka sekmede) yüklendiğinin işaretidir.
+ * tus'ın 409'u ayrıca "offset uyuşmazlığı" için de kullanılır; o yüzden gövde de eşleşmelidir.
+ */
+export function isDuplicateObjectError(error: unknown): boolean {
+  return statusOf(error) === 409 && /already exists|duplicate/i.test(bodyOf(error));
+}
+
 /** tus varsayılanına benzer: ağ hatası ve 5xx/408/409/423/429 yeniden denenir; diğer 4xx (401/403/413/…) denenmez. */
 export function shouldRetryUpload(error: unknown): boolean {
   const status = statusOf(error);
   if (status === undefined) return true; // yanıt yok: ağ kesintisi
+  if (isDuplicateObjectError(error)) return false; // yeniden denemek sonucu değiştirmez
   return status >= 500 || [408, 409, 423, 429].includes(status);
 }
 
