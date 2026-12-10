@@ -67,6 +67,11 @@ export function buildFileName(brand: Brand, suffix: "pdf" | "jpg"): string {
   return `${slugify(brand.name)}.${suffix}`;
 }
 
+/** Yalnızca gönderi gridi JPG dosya adı (profil bilgisi içermez). */
+export function buildPostsOnlyFileName(brand: Brand): string {
+  return `${slugify(brand.name)}-gonderiler.jpg`;
+}
+
 /**
  * Export kullanılabilirliği. Boş gridde boş PDF/JPG üretilmez:
  * butonlar devre dışı bırakılır ve kullanıcıya açıklama gösterilir.
@@ -159,7 +164,7 @@ export interface ExportLayout {
 }
 
 /**
- * Post 3:4 / Reel 2:3 export yerleşimi.
+ * Post ve Reel 4:5 export yerleşimi.
  *
  * Masonry yok: hücreler 3 kolonluk satırlara dizilir, her satır aynı y'den
  * başlar ve satır yüksekliği o satırdaki en uzun hücredir (editördeki CSS
@@ -353,7 +358,7 @@ export function renderExportPage(
     const rect = rects[i];
     const { x, y } = rect;
 
-    // Cell background (Post 3:4, Reel 2:3).
+    // Cell background (Post ve Reel 4:5).
     ctx.fillStyle = "#f8faf9";
     ctx.fillRect(x, y, rect.width, rect.height);
 
@@ -617,45 +622,135 @@ export async function buildPdfBytes(
   return new Uint8Array(saved);
 }
 
+/** JPG yerleşimi (A4 pt): kenar boşluğu, hücre aralığı ve profil alanı ölçüleri. */
+export const JPG_MARGIN = 24;
+export const JPG_GAP = 4;
+export const JPG_AVATAR = 84;
+const JPG_HEADER_TOP = 28;
+const JPG_HEADER_BOTTOM_GAP = 22;
+/** Tarayıcı canvas yükseklik sınırına karşı güvenli üst sınır (piksel). */
+const JPG_MAX_CANVAS_PX = 30000;
+
+export interface JpgOptions {
+  /** true: profil fotoğrafı, kullanıcı adı ve bio üstte; false: yalnızca gönderi gridi. */
+  includeProfile: boolean;
+}
+
+export interface JpgLayout {
+  width: number;
+  height: number;
+  cellWidth: number;
+  cellHeight: number;
+  headerHeight: number;
+  bioLines: string[];
+  rects: { x: number; y: number; width: number; height: number }[];
+}
+
+function jpgBioLines(brand: Brand): string[] {
+  if (!brand.bio) return [];
+  const maxChars = Math.max(10, Math.floor((A4_W - JPG_MARGIN * 2) / 7.2));
+  return wrapText(brand.bio, maxChars);
+}
+
 /**
- * Build a real JPEG from the same export render surface.
- * No `toDataURL("image/jpeg")` string is inserted into the Blob.
+ * Tek parça JPG yerleşimi: A4 genişliği, tüm hücreler tek görselde (sayfa
+ * bölünmesi yok), 3 kolon, ince hücre aralığı ve eşit kenar boşluğu.
+ * Profil görünümünde başlık yalnızca bir kez, en üstte yer alır.
+ */
+export function calculateJpgLayout(
+  cells: GridResult["cells"],
+  brand: Brand,
+  options: JpgOptions,
+): JpgLayout {
+  const cellWidth = (A4_W - JPG_MARGIN * 2 - JPG_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS;
+  const cellHeight = cellWidth * MAX_CELL_HEIGHT_RATIO;
+  const bioLines = options.includeProfile ? jpgBioLines(brand) : [];
+  const headerHeight = options.includeProfile
+    ? JPG_HEADER_TOP + JPG_AVATAR + (bioLines.length ? 14 + bioLines.length * 17 : 0) + JPG_HEADER_BOTTOM_GAP
+    : JPG_MARGIN;
+  const rows = Math.max(1, Math.ceil(cells.length / GRID_COLUMNS));
+  const rects = cells.map((_, i) => ({
+    x: JPG_MARGIN + (i % GRID_COLUMNS) * (cellWidth + JPG_GAP),
+    y: headerHeight + Math.floor(i / GRID_COLUMNS) * (cellHeight + JPG_GAP),
+    width: cellWidth,
+    height: cellHeight,
+  }));
+  const height = headerHeight + rows * cellHeight + (rows - 1) * JPG_GAP + JPG_MARGIN;
+  return { width: A4_W, height, cellWidth, cellHeight, headerHeight, bioLines, rects };
+}
+
+/**
+ * Build a real JPEG. `includeProfile: true` (varsayılan) profil görünümüdür;
+ * `false` yalnızca gönderi gridini üretir (profil görseli, kullanıcı adı,
+ * bio ve başlık yok). No `toDataURL("image/jpeg")` string is used.
  */
 export async function buildJpgBytes(
   brand: Brand,
   result: GridResult,
   imageElements: HTMLImageElement[],
+  options: JpgOptions = { includeProfile: true },
 ): Promise<Uint8Array<ArrayBuffer>> {
   const { cells } = result;
-  const layout = calculateExportLayout(cells);
-  const { cellsPerPage, pageCount } = layout;
+  const layout = calculateJpgLayout(cells, brand, options);
+  const scale = Math.min(EXPORT_SCALE, JPG_MAX_CANVAS_PX / layout.height);
 
-  const profileImage = brand.profileImageUrl
-    ? await loadImageAsElement(brand.profileImageUrl).catch(() => null)
-    : null;
+  const profileImage =
+    options.includeProfile && brand.profileImageUrl
+      ? await loadImageAsElement(brand.profileImageUrl).catch(() => null)
+      : null;
 
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(A4_W * EXPORT_SCALE);
-  // All export pages are stacked vertically so the JPG shows the same grid
-  // content as the PDF.
-  canvas.height = Math.round(A4_H * EXPORT_SCALE * pageCount);
+  canvas.width = Math.round(layout.width * scale);
+  canvas.height = Math.round(layout.height * scale);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context is not available.");
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, layout.width, layout.height);
 
-  for (let page = 0; page < pageCount; page += 1) {
-    const startIndex = page * cellsPerPage;
-    const endIndex = Math.min(cells.length, startIndex + cellsPerPage);
-    const pageCells = cells.slice(startIndex, endIndex);
+  cells.forEach((cell, i) => {
+    const rect = layout.rects[i];
+    ctx.fillStyle = "#f3f4f6";
+    ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+    const image = imageElements[i];
+    if (image) {
+      const crop = calculateCoverCrop(image, rect.width, rect.height);
+      ctx.drawImage(image, crop.srcX, crop.srcY, crop.srcW, crop.srcH, rect.x, rect.y, rect.width, rect.height);
+    }
+    if (isReelCell(cell.post.postType)) drawReelBadge(ctx, { ...rect, reel: true });
+  });
 
-    renderExportPage(
-      canvas,
-      page,
-      imageElements,
-      pageCells,
-      brand,
-      layout,
-      pageCount,
-      profileImage,
-      page * A4_H,
-    );
+  if (options.includeProfile) {
+    const cx = JPG_MARGIN + JPG_AVATAR / 2;
+    const cy = JPG_HEADER_TOP + JPG_AVATAR / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, JPG_AVATAR / 2, 0, Math.PI * 2);
+    ctx.clip();
+    if (profileImage && profileImage.naturalWidth > 0) {
+      const crop = calculateSquareCrop(profileImage, JPG_AVATAR);
+      ctx.drawImage(profileImage, crop.srcX, crop.srcY, crop.srcW, crop.srcH, JPG_MARGIN, JPG_HEADER_TOP, JPG_AVATAR, JPG_AVATAR);
+    } else {
+      ctx.fillStyle = "#e5e7eb";
+      ctx.fillRect(JPG_MARGIN, JPG_HEADER_TOP, JPG_AVATAR, JPG_AVATAR);
+    }
+    ctx.restore();
+
+    const textX = JPG_MARGIN + JPG_AVATAR + 20;
+    ctx.fillStyle = "#111827";
+    ctx.font = "600 20px Inter, system-ui, sans-serif";
+    ctx.fillText(brand.name, textX, cy - 6);
+    ctx.fillStyle = "#6b7280";
+    ctx.font = "14px Inter, system-ui, sans-serif";
+    ctx.fillText(`@${brand.username}`, textX, cy + 18);
+
+    let lineY = JPG_HEADER_TOP + JPG_AVATAR + 14 + 13;
+    ctx.fillStyle = "#374151";
+    ctx.font = "13px Inter, system-ui, sans-serif";
+    for (const line of layout.bioLines) {
+      ctx.fillText(line, JPG_MARGIN, lineY);
+      lineY += 17;
+    }
   }
 
   return canvasToJpegBytes(canvas, 0.92);

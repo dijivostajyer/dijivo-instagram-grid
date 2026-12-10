@@ -8,6 +8,8 @@ export function isInstagramPostUrl(value: string | undefined): boolean {
   try {
     const url = new URL(value);
     return (
+      // Yalnız http(s): `javascript://instagram.com/p/...` gibi şemalar (ana makine adı eşleşse bile) kabul edilmez.
+      (url.protocol === "https:" || url.protocol === "http:") &&
       /(^|\.)instagram\.com$/i.test(url.hostname) &&
       /^(?:\/(?:p|reel|tv)\/)/i.test(url.pathname)
     );
@@ -47,4 +49,15 @@ export function isPlayableVideoUrl(value: string | undefined): value is string {
   } catch {
     return false;
   }
+}
+
+/**
+ * Reel'in video'dan ayrı kapak görseli. Kapak yoksa veya "kapak" aslında
+ * videonun kendisiyse (kapaksız reel'de görsel yuvası video referansı olabilir)
+ * `undefined` döner; bu durumda kapak sekmesi gösterilmez.
+ */
+export function getReelCoverUrl(post: { coverImageUrl?: string; videoUrl?: string }): string | undefined {
+  const cover = post.coverImageUrl;
+  if (!cover || cover === post.videoUrl) return undefined;
+  return cover;
 }

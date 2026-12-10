@@ -73,6 +73,10 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
 }
 
+function isOptionalStringArray(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((item) => typeof item === "string"));
+}
+
 function isStringArray(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -140,6 +144,7 @@ function isExistingPost(value: unknown): value is ExistingPost {
     isMediaType(value.mediaType) &&
     isOptionalString(value.videoUrl) &&
     isOptionalString(value.coverImageUrl) &&
+    isOptionalStringArray(value.extraImageUrls) &&
     isOptionalNumber(value.gridOrder) &&
     typeof value.recencyIndex === "number" &&
     typeof value.pinned === "boolean" &&
@@ -160,6 +165,7 @@ function isPlannedPost(value: unknown): value is PlannedPost {
     isMediaType(value.mediaType) &&
     isOptionalString(value.videoUrl) &&
     isOptionalString(value.coverImageUrl) &&
+    isOptionalStringArray(value.extraImageUrls) &&
     typeof value.planOrder === "number" &&
     isOptionalNumber(value.gridOrder)
   );
@@ -398,11 +404,15 @@ export function toPersistableState(
   const persistPost = <T extends ExistingPost | PlannedPost>(post: T): T | null => {
     const imageUrl = resolveUrl(post.imageUrl);
     if (imageUrl === undefined) return null;
+    const extras = post.extraImageUrls
+      ?.map((url) => resolveUrl(url))
+      .filter((url): url is string => url !== undefined);
     return {
       ...post,
       imageUrl,
       videoUrl: resolveUrl(post.videoUrl),
       coverImageUrl: resolveUrl(post.coverImageUrl),
+      extraImageUrls: extras && extras.length > 0 ? extras : undefined,
     };
   };
 

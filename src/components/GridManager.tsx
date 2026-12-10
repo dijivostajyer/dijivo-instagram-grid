@@ -15,6 +15,8 @@ import DashboardOverview from "@/components/DashboardOverview";
 import ExistingPostList from "@/components/ExistingPostList";
 import ExportWorkspace from "@/components/ExportWorkspace";
 import FeedbackCenter, { type FeedbackTargetLink } from "@/components/FeedbackCenter";
+import { createVideoPoster } from "@/lib/validators";
+import { appendGalleryImages, removeGalleryImage } from "@/lib/carousel";
 import { createHttpFeedbackCenterSource } from "@/lib/feedback-center-client";
 import { createHttpBackupSource } from "@/lib/backup/client";
 import { consumeRestoreNotice } from "@/lib/backup/restore-sync";
@@ -47,6 +49,7 @@ import { computeGrid, GRID_COLUMNS } from "@/lib/grid";
 import { gridCellMediaSrc } from "@/lib/grid-ratio";
 import { reorderGridPosts, reorderPlannedInGrid } from "@/lib/grid-reorder";
 import { monthLabel } from "@/lib/project-ops";
+import UploadProgressPanel from "@/components/UploadProgressPanel";
 import { type TypeFilter } from "@/lib/plan-stats";
 import {
   addExistingPost,
@@ -81,6 +84,8 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     plannedPosts,
     ready,
     syncError,
+    syncSettledTick,
+    isCloudSyncPending,
     brands,
     activeBrandId,
     createBrand,
@@ -126,6 +131,10 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
   const calendar = useCalendarStore({
     brandId: activeBrandId ?? "",
     projectId: activeProjectId,
+    // Takvim API'si marka/planın bulutta kayıtlı olmasını ister; yeni kayıtlar eşitlenirken
+    // oluşan geçici 404 eşitleme bitince yeniden denenir (bkz. use-calendar-store).
+    isSyncPending: isCloudSyncPending,
+    syncSettledTick,
   });
 
   const grid = useMemo(
@@ -273,6 +282,41 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     }
   }
 
+  // R2: videoyu kaldır. Gönderi mevcut görseliyle (kapak veya otomatik kare)
+  // görselli Reel olarak kalır; kaldırılan video yaşam döngüsüyle temizlenir.
+  async function handleRemovePostVideo() {
+    if (selectedExisting) {
+      setExistingPosts((posts) =>
+        posts.map((post) => (post.id === selectedExisting.id ? { ...post, videoUrl: undefined, mediaType: undefined } : post)),
+      );
+    } else if (selectedPlanned) {
+      setPlannedPosts((posts) =>
+        posts.map((post) => (post.id === selectedPlanned.id ? { ...post, videoUrl: undefined, mediaType: undefined } : post)),
+      );
+    }
+  }
+
+  // R2: kapağı kaldır. Grid görseli videonun ilk karesinden (ayrı görsel)
+  // üretilir; üretilemezse kapak korunur ve anlaşılır hata verilir.
+  async function handleRemovePostCover() {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target?.videoUrl) throw new Error("Kapak kaldırılamadı: gönderide video yok.");
+    const poster = await createVideoPoster(target.videoUrl);
+    if (!poster) {
+      throw new Error("Kapak kaldırılamadı: videodan otomatik görsel alınamadı. Kapağı değiştirmeyi deneyin.");
+    }
+    await persistUpload(poster.url);
+    if (selectedExisting) {
+      setExistingPosts((posts) =>
+        posts.map((post) => (post.id === selectedExisting.id ? { ...post, imageUrl: poster.url, coverImageUrl: undefined } : post)),
+      );
+    } else if (selectedPlanned) {
+      setPlannedPosts((posts) =>
+        posts.map((post) => (post.id === selectedPlanned.id ? { ...post, imageUrl: poster.url, coverImageUrl: undefined } : post)),
+      );
+    }
+  }
+
   function handlePlannedPostTypeChange(id: string, postType: PostType) {
     setPlannedPosts((posts) => posts.map((post) => post.id === id ? { ...post, postType } : post));
   }
@@ -346,6 +390,30 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
         ),
       );
     }
+  }
+
+  // Carousel: ek fotoğrafları kalıcılaştırıp gönderinin galerisine ekler.
+  async function handleAddCarouselImages(urls: string[]) {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target || urls.length === 0) return;
+    for (const url of urls) await persistUpload(url);
+    const extras = appendGalleryImages(target, urls);
+    const apply = <T extends { id: string }>(posts: T[]): T[] =>
+      posts.map((post) => (post.id === target.id ? { ...post, extraImageUrls: extras } : post));
+    if (selectedExisting) setExistingPosts((posts) => apply(posts));
+    else setPlannedPosts((posts) => apply(posts));
+  }
+
+  // Carousel: galeriden fotoğraf çıkarır (ilk fotoğraf çıkarsa sıradaki ana görsel olur).
+  async function handleRemoveCarouselImage(index: number) {
+    const target = selectedExisting ?? selectedPlanned;
+    if (!target) return;
+    const next = removeGalleryImage(target, index);
+    if (!next) return;
+    const apply = <T extends { id: string }>(posts: T[]): T[] =>
+      posts.map((post) => (post.id === target.id ? { ...post, imageUrl: next.imageUrl, extraImageUrls: next.extraImageUrls } : post));
+    if (selectedExisting) setExistingPosts((posts) => apply(posts));
+    else setPlannedPosts((posts) => apply(posts));
   }
 
   // §16: gönderiyi başka bir aylık plana (aynı veya başka marka) kopyalar.
@@ -558,7 +626,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
     );
   }
   if (brands.length === 0 || !activeBrandId) {
-    return <Onboarding onCreate={createBrand} />;
+    return <Onboarding onCreate={createBrand} userEmail={userEmail} onLogout={onLogout} />;
   }
 
   return (
@@ -611,6 +679,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                 </button>
               </div>
             ) : null}
+            <UploadProgressPanel />
             {syncError ? (
               <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
                 {syncError}
@@ -645,6 +714,8 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
             {view === "plans" ? (
               <MonthlyProjects
                 projects={projects}
+                brandId={activeBrandId ?? undefined}
+                loading={!ready}
                 activeProjectId={activeProjectId}
                 shareLink={shareController.link}
                 onOpen={openProject}
@@ -894,7 +965,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                     renderGrid={(args) => <SortableGrid {...args} onReorder={handleReorderGrid} />}
                   />
                   <p className="mt-3 text-sm text-neutral-500">
-                    Görseller merkezden kırpılır: Post 3:4, Reel 2:3 ({GRID_COLUMNS} sütun).
+                    Görseller merkezden kırpılır: Post ve Reel 4:5 ({GRID_COLUMNS} sütun).
                   </p>
                 </section>
               </div>
@@ -988,6 +1059,10 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
                 : undefined
           }
           onChangeImage={handleChangePostImage}
+          onAddCarouselImages={handleAddCarouselImages}
+          onRemoveCarouselImage={handleRemoveCarouselImage}
+          onRemoveVideo={handleRemovePostVideo}
+          onRemoveCover={handleRemovePostCover}
           onChangeVideo={handleChangePostVideo}
           onChangeCover={handleChangePostCover}
           onCopy={handleCopyPost}
@@ -1086,7 +1161,7 @@ export default function GridManager({ userEmail, onLogout }: { userEmail: string
             >
               <XMarkIcon className="size-4" aria-hidden="true" />
             </button>
-            <AppSidebar view={view} onNavigate={navigate} badges={{ feedback: notifications.count }} />
+            <AppSidebar view={view} onNavigate={navigate} badges={{ feedback: notifications.count }} userEmail={userEmail} onLogout={onLogout} />
           </div>
         </div>
       ) : null}

@@ -7,12 +7,46 @@ import {
   MAX_SHARE_VIDEO_BYTES,
   createShareSnapshot,
   deserializeShareSnapshot,
+  isWorkspaceMediaShareRef,
   type ShareSnapshot,
   type ShareSnapshotInput,
 } from "./share";
+import { safeErrorDetails, safeErrorMessage } from "./log-redaction";
 import { getShareStorageConfig, type ShareStorageConfig } from "./share-config";
 import { generateShareToken, isValidShareToken } from "./share-token";
-import type { ShareStore } from "./share-store";
+import type { ShareCreateOptions, ShareStore } from "./share-store";
+import { detectImageMime, detectVideoMime, imageExtension, videoExtension } from "./share-media";
+
+const WORKSPACE_REF_PREFIX = "storage:workspace-media/";
+
+/**
+ * Paylaşım oluştururken eşzamanlı medya (indir → yükle) sayısı. Görsel başına ~1–10 MB: 6 eşzamanlı ≤ ~60 MB bellek.
+ * Videolar ≤100 MB olduğundan en çok 2 eşzamanlı (≤ ~200 MB). Ölçüm: seri 13 görsel ≈ 61 sn (staging).
+ */
+export const SHARE_IMAGE_CONCURRENCY = 6;
+export const SHARE_VIDEO_CONCURRENCY = 2;
+
+/** Aynı anda en çok `max` iş çalıştıran basit sınırlayıcı; işler çağrı sırasıyla başlar (FIFO). */
+function createLimiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const next = () => {
+    if (active >= max) return;
+    const start = queue.shift();
+    if (start) start();
+  };
+  return <T>(task: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      queue.push(() => {
+        active += 1;
+        task().then(resolve, reject).finally(() => {
+          active -= 1;
+          next();
+        });
+      });
+      next();
+    });
+}
 
 export type SnapshotRow = { token: string; version: number; created_at: string; payload: unknown; expires_at: string; revoked_at: string | null };
 
@@ -27,6 +61,11 @@ export interface SupabaseShareDriver {
   removeMedia(paths: string[]): Promise<void>;
   insert(row: SnapshotRow): Promise<void>;
   find(token: string): Promise<SnapshotRow | null>;
+  /**
+   * Kullanıcının private workspace-media nesnesini okur. Bayt akışı yalnız
+   * sunucu belleğinde, tek dosya olarak tutulur; JSON/base64'e çevrilmez.
+   */
+  downloadWorkspaceMedia?(path: string): Promise<Uint8Array>;
   /** share-images bucket'ında signed URL üretir. */
   sign(path: string, seconds: number): Promise<string>;
   /** share-media bucket'ında signed URL üretir (§9). */
@@ -56,6 +95,35 @@ function dataVideo(value: string): { mime: string; bytes: Uint8Array; extension:
   return { mime: `video/${match[1].toLowerCase()}`, bytes, extension: match[1].toLowerCase() };
 }
 
+type DecodedMedia = { mime: string; bytes: Uint8Array; extension: string };
+
+/**
+ * `storage:workspace-media/<ownerId>/…` referansını bayta çözer. Sahiplik
+ * yolun ilk bölümüyle doğrulanır; MIME tipi Storage'ın `Content-Type`'ına
+ * değil içerik baytlarına göre belirlenir.
+ */
+async function workspaceMedia(
+  driver: SupabaseShareDriver,
+  value: string,
+  ownerId: string | undefined,
+  kind: "image" | "video",
+): Promise<DecodedMedia> {
+  const path = value.slice(WORKSPACE_REF_PREFIX.length);
+  if (!ownerId || !path.startsWith(`${ownerId}/`) || path.split("/").includes("..")) {
+    throw new Error("workspace-media sahipliği doğrulanamadı.");
+  }
+  if (!driver.downloadWorkspaceMedia) throw new Error("workspace-media okuma desteklenmiyor.");
+  const bytes = await driver.downloadWorkspaceMedia(path);
+  if (kind === "image") {
+    const mime = detectImageMime(bytes);
+    if (!mime) throw new Error("Paylaşım görseli geçersiz (PNG/JPG/WebP olmalı).");
+    return { mime, bytes, extension: imageExtension(mime) };
+  }
+  const mime = detectVideoMime(bytes);
+  if (!mime) throw new Error("Paylaşım videosu geçersiz (MP4/WebM olmalı).");
+  return { mime, bytes, extension: videoExtension(mime) };
+}
+
 function storagePath(token: string, index: number, extension: string): string {
   return `shares/${token}/${index.toString(36)}-${generateShareToken().slice(0, 8)}.${extension}`;
 }
@@ -77,14 +145,14 @@ export class SupabaseShareStore implements ShareStore {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  async create(input: ShareSnapshotInput): Promise<ShareSnapshot> {
+  async create(input: ShareSnapshotInput, options: ShareCreateOptions = {}): Promise<ShareSnapshot> {
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const token = this.createToken();
       const uploadedImages: string[] = [];
       const uploadedMedia: string[] = [];
       try {
-        const converted = await this.uploadDataMedia(input, token, uploadedImages, uploadedMedia);
+        const converted = await this.uploadDataMedia(input, token, uploadedImages, uploadedMedia, options.ownerId);
         const createdAt = this.now();
         const snapshot = createShareSnapshot(converted, token, createdAt.toISOString());
         await this.driver.insert({ token, version: snapshot.version, created_at: snapshot.createdAt, payload: snapshot, expires_at: addDays(createdAt, this.ttlDays).toISOString(), revoked_at: null });
@@ -93,10 +161,10 @@ export class SupabaseShareStore implements ShareStore {
         lastError = error;
         // §10: yarım share bırakılmaz — hem görsel hem video objeleri temizlenir.
         if (uploadedImages.length > 0) {
-          try { await this.driver.remove(uploadedImages); } catch (cleanupError) { console.warn("[share] Orphan görseller temizlenemedi:", cleanupError); }
+          try { await this.driver.remove(uploadedImages); } catch (cleanupError) { console.warn("[share] Orphan görseller temizlenemedi:", safeErrorDetails(cleanupError)); }
         }
         if (uploadedMedia.length > 0) {
-          try { await this.driver.removeMedia(uploadedMedia); } catch (cleanupError) { console.warn("[share] Orphan videolar temizlenemedi:", cleanupError); }
+          try { await this.driver.removeMedia(uploadedMedia); } catch (cleanupError) { console.warn("[share] Orphan videolar temizlenemedi:", safeErrorDetails(cleanupError)); }
         }
         if (!(error instanceof Error) || !error.message.includes("duplicate")) break;
       }
@@ -128,14 +196,16 @@ export class SupabaseShareStore implements ShareStore {
   /**
    * Data URL görselleri share-images, reel videoları ise
    * share-media (private) bucket'ına yüklenir (§9/§10).
-   * Yükseklik sıralı çalışır; hata anına kadar yüklenen
-   * path'ler `uploadedImages`/`uploadedMedia` toplanır.
+   * Yüklemeler sınırlı eşzamanlılıkla paralel çalışır (indeksler çağrı sırasıyla atanır, carousel sırası korunur);
+   * hata anına kadar yüklenen path'ler `uploadedImages`/`uploadedMedia` toplanır ve temizlik, uçuştaki
+   * tüm yüklemeler bittikten SONRA yapılır.
    */
   private async uploadDataMedia(
     input: ShareSnapshotInput,
     token: string,
     uploadedImages: string[],
     uploadedMedia: string[],
+    ownerId?: string,
   ): Promise<ShareSnapshotInput> {
     let totalImages = 0;
     let totalVideos = 0;
@@ -144,54 +214,118 @@ export class SupabaseShareStore implements ShareStore {
     // Reel hücresinde kapak hem `imageUrl` hem `coverImageUrl` alanında bulunur;
     // aynı bayt iki kez yüklenmesin diye HÜCRE içinde data URL → storage eşlemesi tutulur.
     // Farklı hücreler ayrı yüklenir (her hücre kendi paylaşım nesnesidir).
-    const makeConverters = (cache: Map<string, string>) => {
-    const convertImage = async (url: string): Promise<string> => {
-      const cached = cache.get(url);
-      if (cached) return cached;
-      const image = dataImage(url);
-      if (url.startsWith("data:image/") && !image) throw new Error("Paylaşım görseli geçersiz.");
-      if (!image) return url;
-      if (image.bytes.byteLength > MAX_SHARE_IMAGE_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
-      totalImages += image.bytes.byteLength;
-      if (totalImages > MAX_SHARE_TOTAL_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
-      const path = storagePath(token, imageIndex, image.extension);
-      imageIndex += 1;
-      await this.driver.upload(path, image.bytes, image.mime);
-      uploadedImages.push(path);
-      const stored = `storage:${path}`;
-      cache.set(url, stored);
-      return stored;
+    // Her medya kendi işini (indir → yükle) bağımsız yapar; sıra hücre/alan sırasıyla çağrıldığı için
+    // yol indeksi ÇAĞRI anında (senkron) atanır, tamamlanma sırasından etkilenmez. Eşzamanlılık sınırlıdır:
+    // görseller en çok SHARE_IMAGE_CONCURRENCY, videolar en çok SHARE_VIDEO_CONCURRENCY (bellek: video ≤100 MB).
+    const limitImage = createLimiter(SHARE_IMAGE_CONCURRENCY);
+    const limitVideo = createLimiter(SHARE_VIDEO_CONCURRENCY);
+    // Hızlı hata: ilk gerçek hatadan sonra henüz BAŞLAMAMIŞ işler başlamaz ve AYNI kök hatayı taşır
+    // (uçuştakiler biter ve temizlenir); böylece fazladan indirme/yükleme olmaz, hata mesajı değişmez.
+    let failure: unknown = null;
+    const guarded = async <T>(task: () => Promise<T>): Promise<T> => {
+      if (failure !== null) throw failure;
+      try {
+        return await task();
+      } catch (error) {
+        if (failure === null) failure = error;
+        throw error;
+      }
     };
-    const convertVideo = async (url: string): Promise<string> => {
+    const imageLimit = <T>(task: () => Promise<T>) => limitImage(() => guarded(task));
+    const videoLimit = <T>(task: () => Promise<T>) => limitVideo(() => guarded(task));
+    const makeConverters = (cache: Map<string, Promise<string>>) => {
+    const convertImage = (url: string): Promise<string> => {
       const cached = cache.get(url);
       if (cached) return cached;
-      const video = dataVideo(url);
-      if (url.startsWith("data:video/") && !video) throw new Error("Paylaşım videosu geçersiz.");
-      if (!video) return url;
-      if (video.bytes.byteLength > MAX_SHARE_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
-      totalVideos += video.bytes.byteLength;
-      if (totalVideos > MAX_SHARE_TOTAL_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
-      const path = mediaStoragePath(token, mediaIndex, video.extension);
+      const isRef = isWorkspaceMediaShareRef(url);
+      const isData = url.startsWith("data:image/");
+      if (!isRef && !isData) return Promise.resolve(url);
+      const index = imageIndex;
+      imageIndex += 1;
+      const work = imageLimit(async () => {
+        const image = isRef ? await workspaceMedia(this.driver, url, ownerId, "image") : dataImage(url);
+        if (!image) throw new Error("Paylaşım görseli geçersiz.");
+        if (image.bytes.byteLength > MAX_SHARE_IMAGE_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
+        totalImages += image.bytes.byteLength;
+        if (totalImages > MAX_SHARE_TOTAL_BYTES) throw new Error("Paylaşım için yüklenen görseller çok büyük.");
+        const path = storagePath(token, index, image.extension);
+        await this.driver.upload(path, image.bytes, image.mime);
+        uploadedImages.push(path);
+        return `storage:${path}`;
+      });
+      cache.set(url, work);
+      return work;
+    };
+    const convertVideo = (url: string): Promise<string> => {
+      const cached = cache.get(url);
+      if (cached) return cached;
+      const isRef = isWorkspaceMediaShareRef(url);
+      const isData = url.startsWith("data:video/");
+      if (!isRef && !isData) return Promise.resolve(url);
+      const index = mediaIndex;
       mediaIndex += 1;
-      await this.driver.uploadMedia(path, video.bytes, video.mime);
-      uploadedMedia.push(path);
-      const stored = `storage:${path}`;
-      cache.set(url, stored);
-      return stored;
+      const work = videoLimit(async () => {
+        const video = isRef ? await workspaceMedia(this.driver, url, ownerId, "video") : dataVideo(url);
+        if (!video) throw new Error("Paylaşım videosu geçersiz.");
+        if (video.bytes.byteLength > MAX_SHARE_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
+        totalVideos += video.bytes.byteLength;
+        if (totalVideos > MAX_SHARE_TOTAL_VIDEO_BYTES) throw new Error("Paylaşım için yüklenen videolar çok büyük.");
+        const path = mediaStoragePath(token, index, video.extension);
+        await this.driver.uploadMedia(path, video.bytes, video.mime);
+        uploadedMedia.push(path);
+        return `storage:${path}`;
+      });
+      cache.set(url, work);
+      return work;
     };
     return { convertImage, convertVideo };
     };
+    // Faz 1: tüm dönüştürmeleri ESKİ SERİ SIRAYLA başlat (indeksler sabit), bekleme sınırlı eşzamanlılıkla paralel.
+    const cellConverters = input.cells.map(() => makeConverters(new Map<string, Promise<string>>()));
+    const brandConverters = makeConverters(new Map<string, Promise<string>>());
+    const storyConverters = (input.stories ?? []).map(() => makeConverters(new Map<string, Promise<string>>()));
+    const pending: Promise<unknown>[] = [];
+    const start = (promise: Promise<string>) => { promise.catch(() => undefined); pending.push(promise); };
+    try {
+      input.cells.forEach((cell, i) => {
+        const { convertImage, convertVideo } = cellConverters[i];
+        if (cell.videoUrl) start(convertVideo(cell.videoUrl));
+        if (cell.coverImageUrl) start(convertImage(cell.coverImageUrl));
+        const gridImageIsVideo = cell.videoUrl !== undefined && cell.imageUrl === cell.videoUrl;
+        if (!gridImageIsVideo) start(convertImage(cell.imageUrl));
+        for (const extra of cell.extraImageUrls ?? []) start(convertImage(extra));
+      });
+      for (const highlight of input.brand.highlights ?? []) if (highlight.imageUrl) start(brandConverters.convertImage(highlight.imageUrl));
+      (input.stories ?? []).forEach((story, i) => {
+        start(story.mediaType === "video" ? storyConverters[i].convertVideo(story.mediaUrl) : storyConverters[i].convertImage(story.mediaUrl));
+      });
+      if (input.brand.profileImageUrl) start(brandConverters.convertImage(input.brand.profileImageUrl));
+    } finally {
+      // Hata olsa da uçuştaki yüklemeler bitmeden temizliğe geçilmez (yarım/yetim nesne kalmasın).
+      await Promise.allSettled(pending);
+    }
+    // Faz 2: sonuçlar önbellekte hazır; ilk hata (eski seri sıradaki ilk hata) aynı sırayla fırlatılır.
     const cells = [];
-    for (const cell of input.cells) {
-      const { convertImage, convertVideo } = makeConverters(new Map<string, string>());
+    for (const [i, cell] of input.cells.entries()) {
+      const { convertImage, convertVideo } = cellConverters[i];
       const videoUrl = cell.videoUrl ? await convertVideo(cell.videoUrl) : undefined;
       const coverImageUrl = cell.coverImageUrl ? await convertImage(cell.coverImageUrl) : undefined;
-      cells.push({ ...cell, imageUrl: await convertImage(cell.imageUrl), videoUrl, coverImageUrl });
+      // Kapaksız reel'in grid görseli video nesnesinin kendisi olabilir; paylaşımda
+      // görsel yuvası kapak görseliyle doldurulur (video baytı görsel sayılmaz).
+      const gridImageIsVideo = cell.videoUrl !== undefined && cell.imageUrl === cell.videoUrl;
+      if (gridImageIsVideo && !coverImageUrl) throw new Error("Reel için kapak görseli gerekli; gönderiye bir kapak yükleyin.");
+      const imageUrl = gridImageIsVideo ? coverImageUrl! : await convertImage(cell.imageUrl);
+      const extraImageUrls: string[] = [];
+      for (const extra of cell.extraImageUrls ?? []) extraImageUrls.push(await convertImage(extra));
+      cells.push({ ...cell, imageUrl, videoUrl, coverImageUrl, ...(extraImageUrls.length ? { extraImageUrls } : {}) });
     }
-    const brandConverters = makeConverters(new Map<string, string>());
+    const highlights = [];
+    for (const highlight of input.brand.highlights ?? []) {
+      highlights.push({ ...highlight, imageUrl: highlight.imageUrl ? await brandConverters.convertImage(highlight.imageUrl) : undefined });
+    }
     const stories = [];
-    for (const story of input.stories ?? []) {
-      const { convertImage, convertVideo } = makeConverters(new Map<string, string>());
+    for (const [i, story] of (input.stories ?? []).entries()) {
+      const { convertImage, convertVideo } = storyConverters[i];
       stories.push({ ...story, mediaUrl: story.mediaType === "video" ? await convertVideo(story.mediaUrl) : await convertImage(story.mediaUrl) });
     }
     return {
@@ -199,6 +333,7 @@ export class SupabaseShareStore implements ShareStore {
       brand: {
         ...input.brand,
         profileImageUrl: input.brand.profileImageUrl ? await brandConverters.convertImage(input.brand.profileImageUrl) : undefined,
+        ...(input.brand.highlights ? { highlights } : {}),
       },
       cells,
       ...(input.stories ? { stories } : {}),
@@ -216,12 +351,19 @@ export class SupabaseShareStore implements ShareStore {
       url === undefined ? undefined : url.startsWith("storage:media/") ? this.driver.signMedia(url.slice(8), 3600) : url;
     return {
       ...snapshot,
-      brand: { ...snapshot.brand, profileImageUrl: snapshot.brand.profileImageUrl ? await resolveImage(snapshot.brand.profileImageUrl) : undefined },
+      brand: {
+        ...snapshot.brand,
+        profileImageUrl: snapshot.brand.profileImageUrl ? await resolveImage(snapshot.brand.profileImageUrl) : undefined,
+        ...(snapshot.brand.highlights
+          ? { highlights: await Promise.all(snapshot.brand.highlights.map(async (highlight) => ({ ...highlight, imageUrl: highlight.imageUrl ? await resolveImage(highlight.imageUrl) : undefined }))) }
+          : {}),
+      },
       cells: await Promise.all(snapshot.cells.map(async (cell) => ({
         ...cell,
         imageUrl: await resolveImage(cell.imageUrl),
         videoUrl: await resolveVideo(cell.videoUrl),
         coverImageUrl: cell.coverImageUrl === undefined ? undefined : await resolveImage(cell.coverImageUrl),
+        ...(cell.extraImageUrls?.length ? { extraImageUrls: await Promise.all(cell.extraImageUrls.map((extra) => resolveImage(extra))) } : {}),
       }))),
       ...(snapshot.stories
         ? {
@@ -241,42 +383,50 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async upload(path, body, contentType) {
       const { error } = await client.storage.from(config.bucket).upload(path, body, { contentType, upsert: false });
       if (error) {
-        console.error("[share-api]", { step: "upload_image", bucket: config.bucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "upload_image", bucket: config.bucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-images upload başarısız: ${error.message}`);
       }
     },
     async uploadMedia(path, body, contentType) {
       const { error } = await client.storage.from(config.mediaBucket).upload(path, body, { contentType, upsert: false });
       if (error) {
-        console.error("[share-api]", { step: "upload_media", bucket: config.mediaBucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "upload_media", bucket: config.mediaBucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-media upload başarısız: ${error.message}`);
       }
+    },
+    async downloadWorkspaceMedia(path) {
+      const { data, error } = await client.storage.from(config.workspaceBucket).download(path);
+      if (error || !data) {
+        console.error("[share-api]", { step: "download_workspace_media", bucket: config.workspaceBucket, errorName: error?.name, error: safeErrorMessage(error, "nesne bulunamadı") });
+        throw new Error(`workspace-media okuma başarısız: ${error?.message ?? "nesne bulunamadı"}`);
+      }
+      return new Uint8Array(await data.arrayBuffer());
     },
     async remove(paths) {
       const { error } = await client.storage.from(config.bucket).remove(paths);
       if (error) {
-        console.error("[share-api]", { step: "remove_images", bucket: config.bucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "remove_images", bucket: config.bucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-images cleanup başarısız: ${error.message}`);
       }
     },
     async removeMedia(paths) {
       const { error } = await client.storage.from(config.mediaBucket).remove(paths);
       if (error) {
-        console.error("[share-api]", { step: "remove_media", bucket: config.mediaBucket, errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "remove_media", bucket: config.mediaBucket, errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share-media cleanup başarısız: ${error.message}`);
       }
     },
     async insert(row) {
       const { error } = await client.from("share_snapshots").insert(row);
       if (error) {
-        console.error("[share-api]", { step: "insert_snapshot", errorName: error.name, errorCode: error.code, error: error.message });
+        console.error("[share-api]", { step: "insert_snapshot", errorName: error.name, errorCode: error.code, error: safeErrorMessage(error) });
         throw new Error(error.code === "23505" ? "duplicate token" : `share_snapshots insert başarısız: ${error.message}`);
       }
     },
     async find(token) {
       const { data, error } = await client.from("share_snapshots").select("token,version,created_at,payload,expires_at,revoked_at").eq("token", token).maybeSingle();
       if (error) {
-        console.error("[share-api]", { step: "find_snapshot", errorName: error.name, errorCode: error.code, error: error.message });
+        console.error("[share-api]", { step: "find_snapshot", errorName: error.name, errorCode: error.code, error: safeErrorMessage(error) });
         throw new Error(`share_snapshots okuma başarısız: ${error.message}`);
       }
       return data as SnapshotRow | null;
@@ -284,7 +434,7 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async sign(path, seconds) {
       const { data, error } = await client.storage.from(config.bucket).createSignedUrl(path, seconds);
       if (error || !data) {
-        console.error("[share-api]", { step: "sign_image", bucket: config.bucket, errorName: error?.name, error: error?.message ?? "bilinmeyen hata" });
+        console.error("[share-api]", { step: "sign_image", bucket: config.bucket, errorName: error?.name, error: safeErrorMessage(error, "bilinmeyen hata") });
         throw new Error(`share-images signed URL üretilemedi: ${error?.message ?? "bilinmeyen hata"}`);
       }
       return data.signedUrl;
@@ -292,7 +442,7 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async signMedia(path, seconds) {
       const { data, error } = await client.storage.from(config.mediaBucket).createSignedUrl(path, seconds);
       if (error || !data) {
-        console.error("[share-api]", { step: "sign_media", bucket: config.mediaBucket, errorName: error?.name, error: error?.message ?? "bilinmeyen hata" });
+        console.error("[share-api]", { step: "sign_media", bucket: config.mediaBucket, errorName: error?.name, error: safeErrorMessage(error, "bilinmeyen hata") });
         throw new Error(`share-media signed URL üretilemedi: ${error?.message ?? "bilinmeyen hata"}`);
       }
       return data.signedUrl;
@@ -300,7 +450,7 @@ export function createSupabaseShareDriver(config: ShareStorageConfig = getShareS
     async revoke(token, revokedAt) {
       const { error } = await client.from("share_snapshots").update({ revoked_at: revokedAt }).eq("token", token);
       if (error) {
-        console.error("[share-api]", { step: "revoke_snapshot", errorName: error.name, error: error.message });
+        console.error("[share-api]", { step: "revoke_snapshot", errorName: error.name, error: safeErrorMessage(error) });
         throw new Error(`share_snapshots revoke başarısız: ${error.message}`);
       }
     },

@@ -116,6 +116,7 @@ export function collectLocalMediaSlots(input: ShareSnapshotInput): ShareMediaSlo
     push(`cells.${index}.imageUrl`, "image", cell.imageUrl);
     push(`cells.${index}.coverImageUrl`, "image", cell.coverImageUrl);
     push(`cells.${index}.videoUrl`, "video", cell.videoUrl);
+    (cell.extraImageUrls ?? []).forEach((url, extraIndex) => push(`cells.${index}.extraImageUrls.${extraIndex}`, "image", url));
   });
   return slots;
 }

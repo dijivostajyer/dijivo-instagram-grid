@@ -1,7 +1,8 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "@/lib/server-supabase-target";
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 
-function client() { const url = process.env.SUPABASE_URL?.trim(); const secret = process.env.SUPABASE_SECRET_KEY?.trim(); return url && secret ? createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } }) : null; }
+function client() { const url = guardedSupabaseUrl()?.trim(); const secret = guardedSupabaseSecret()?.trim(); return url && secret ? createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } }) : null; }
 async function files(db: NonNullable<ReturnType<typeof client>>, bucket: string, prefix: string): Promise<string[]> { const { data, error } = await db.storage.from(bucket).list(prefix, { limit: 1000 }); if (error) throw error; return (await Promise.all((data ?? []).map((entry) => { const path = `${prefix}/${entry.name}`; return entry.id ? [path] : files(db, bucket, path); }))).flat(); }
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ brandId: string }> }) {

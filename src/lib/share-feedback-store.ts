@@ -1,6 +1,8 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "./server-supabase-target";
 import { createClient } from "@supabase/supabase-js";
 
 import type { FeedbackRecord, FeedbackRequest } from "./share-feedback";
+import { safeErrorMessage } from "./log-redaction";
 import { shouldUseSupabase } from "./share-store";
 
 /** Sunucunun eklediği alanlarla birlikte yazılacak olay. */
@@ -88,7 +90,7 @@ export class SupabaseShareFeedbackStore implements ShareFeedbackStore {
     if (!brandId) return null;
     const { data, error } = await this.client.from("workspace_brands").select("user_id").eq("id", brandId).maybeSingle();
     if (error) {
-      console.warn("[share-feedback] marka sahibi okunamadı", { error: error.message });
+      console.warn("[share-feedback] marka sahibi okunamadı", { error: safeErrorMessage(error) });
       return null;
     }
     return typeof data?.user_id === "string" ? data.user_id : null;
@@ -112,7 +114,7 @@ export class SupabaseShareFeedbackStore implements ShareFeedbackStore {
       .select(FEEDBACK_COLUMNS)
       .single();
     if (error || !data) {
-      console.error("[share-feedback]", { step: "insert", errorCode: error?.code, error: error?.message });
+      console.error("[share-feedback]", { step: "insert", errorCode: error?.code, error: safeErrorMessage(error) });
       throw new Error(`share_feedback yazılamadı: ${error?.message ?? "kayıt dönmedi"}`);
     }
     return fromRow(data as FeedbackRow);
@@ -126,7 +128,7 @@ export class SupabaseShareFeedbackStore implements ShareFeedbackStore {
       .order("created_at", { ascending: true })
       .limit(1000);
     if (error) {
-      console.error("[share-feedback]", { step: "list", errorCode: error.code, error: error.message });
+      console.error("[share-feedback]", { step: "list", errorCode: error.code, error: safeErrorMessage(error) });
       throw new Error(`share_feedback okunamadı: ${error.message}`);
     }
     return ((data ?? []) as FeedbackRow[]).map(fromRow);
@@ -139,7 +141,7 @@ export class SupabaseShareFeedbackStore implements ShareFeedbackStore {
       .eq("share_token", shareToken)
       .gte("created_at", since.toISOString());
     if (error) {
-      console.error("[share-feedback]", { step: "count", errorCode: error.code, error: error.message });
+      console.error("[share-feedback]", { step: "count", errorCode: error.code, error: safeErrorMessage(error) });
       throw new Error(`share_feedback sayılamadı: ${error.message}`);
     }
     return count ?? 0;
@@ -153,7 +155,7 @@ declare global {
 
 /** Share store ile aynı seçim: Supabase varsa o, yoksa yalnız geliştirmede bellek. */
 export function getShareFeedbackStore(env: NodeJS.ProcessEnv = process.env): ShareFeedbackStore {
-  if (shouldUseSupabase(env)) return new SupabaseShareFeedbackStore(env.SUPABASE_URL as string, env.SUPABASE_SECRET_KEY as string);
+  if (shouldUseSupabase(env)) return new SupabaseShareFeedbackStore(guardedSupabaseUrl(env) as string, guardedSupabaseSecret(env) as string);
   if (env.NODE_ENV === "production") throw new Error("Supabase geri bildirim yapılandırması eksik.");
   return globalThis.dijivoShareFeedbackStore ?? (globalThis.dijivoShareFeedbackStore = new InMemoryShareFeedbackStore());
 }

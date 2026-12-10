@@ -154,6 +154,19 @@ describe("marka oluşturma (§2/§3)", () => {
     expect(project.existingPosts[0]).toMatchObject({ source: "mevcut", postType: "reel", caption: "Yeni gönderi" });
     expect(result.brand.highlights?.[0]).toMatchObject({ title: "Kampanya" });
   });
+
+  it("içe aktarılan carousel'in ek görsellerini korur; diğer türlerde ek görsel yazmaz", () => {
+    const result = createBrandState(getDefaultAppState(), {
+      ...brandInput("Dijivo", "dijivo"),
+      importedPosts: [
+        { id: "c-1", thumbnailUrl: "https://cdn.example.test/1.jpg", extraImageUrls: ["https://cdn.example.test/2.jpg", "https://cdn.example.test/3.jpg"], type: "carousel" },
+        { id: "p-1", thumbnailUrl: "https://cdn.example.test/p.jpg", extraImageUrls: ["https://cdn.example.test/x.jpg"], type: "post" },
+      ],
+    }, NOW)!;
+    const [carousel, single] = projectFor(result.state, result.state.activeProjectId!).existingPosts;
+    expect(carousel).toMatchObject({ postType: "carousel", imageUrl: "https://cdn.example.test/1.jpg", extraImageUrls: ["https://cdn.example.test/2.jpg", "https://cdn.example.test/3.jpg"] });
+    expect(single.extraImageUrls).toBeUndefined();
+  });
 });
 
 describe("marka değiştirme ve izolasyon (§5/§20)", () => {
@@ -360,6 +373,23 @@ describe("gönderi kopyalama (§16/§21)", () => {
     expect(source.existingPosts).toHaveLength(1);
     expect(source.existingPosts[0].id).toBe("post-a");
     expect(source.existingPosts[0].caption).toBe("Merhaba dünya");
+  });
+
+  it("carousel kopya: ek fotoğraflar sırayla taşınır, kaynak dizi paylaşılmaz; tek fotoğraflıda alan oluşmaz", () => {
+    const { state, projectA, projectB } = crossBrandState();
+    const extras = ["https://cdn.example.com/2.jpg", "https://cdn.example.com/3.jpg"];
+    const carousel: ExistingPost = { ...existingPost("car-a", "Carousel"), postType: "carousel", extraImageUrls: extras };
+    let next = withExistingPost(state, projectA.id, carousel);
+    next = withExistingPost(next, projectA.id, existingPost("single-a", "Tek"));
+    const copied = copyPostToProjectState(next, "car-a", projectB.id, ALL_OPTIONS);
+    if ("error" in copied) throw new Error("beklenmeyen hata");
+    const copy = projectFor(copied.state, projectB.id).existingPosts[0];
+    expect(copy.extraImageUrls).toEqual(extras);
+    expect(copy.extraImageUrls).not.toBe(extras);
+    const single = copyPostToProjectState(copied.state, "single-a", projectB.id, ALL_OPTIONS);
+    if ("error" in single) throw new Error("beklenmeyen hata");
+    const singleCopy = projectFor(single.state, projectB.id).existingPosts.find((p) => p.caption === "Tek")!;
+    expect("extraImageUrls" in singleCopy).toBe(false);
   });
 
   it("reel kopya: mediaType/video/cover alanlarını yeni kimlikle taşır; kaynak değişmez (§20/§22)", () => {

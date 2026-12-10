@@ -10,7 +10,11 @@ import type { ExistingPost } from "@/lib/types";
 // katmanı taklidi edilir (tür/ boyut kontrolü bileşenin
 // iş akışını değiştirmez).
 vi.mock("@/lib/validators", () => ({
+  VIDEO_ACCEPT: "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov",
   MAX_VIDEO_BYTES: 100 * 1024 * 1024,
+  getMediaSizeAdvisory: vi.fn(() => null),
+  safeRevokeObjectUrl: vi.fn(),
+  createVideoPoster: vi.fn(async (url: string) => ({ url: `${url}-poster`, width: 1080, height: 1920 })),
   loadImageFile: vi.fn(async (file: File) => {
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
       throw new Error("Desteklenmeyen dosya türü. Lütfen JPG, PNG veya WebP biçiminde bir görsel yükleyin.");
@@ -124,7 +128,7 @@ describe("ExistingPostList — Reel tek dosya akışı", () => {
 
   it("reel video input'u tekli (multiple === false)", () => {
     renderReel(vi.fn());
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     expect(videoInput).toBeDefined();
     expect(videoInput.multiple).toBe(false);
   });
@@ -144,13 +148,30 @@ describe("ExistingPostList — Reel tek dosya akışı", () => {
     expect((addButton as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("kapaksız reel: grid görseli videodan üretilen ayrı kare olur, kapak tanımsız kalır", async () => {
+    const onUpload = vi.fn();
+    renderReel(onUpload);
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
+    await act(async () => {
+      fireEvent.change(videoInput, { target: { files: [new File(["x"], "reel.mp4", { type: "video/mp4" })] } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reel ekle" }));
+    });
+    const input = onUpload.mock.calls[0][0];
+    expect(input.postType).toBe("reel");
+    expect(input.url).toBe("blob:reel.mp4-poster");
+    expect(input.videoUrl).toBe("blob:reel.mp4");
+    expect(input.coverImageUrl).toBeUndefined();
+  });
+
   it("1 kapak + 1 video ile reel oluşturulur (cover + videoUrl)", async () => {
     const onUpload = vi.fn();
     renderReel(onUpload);
     const coverInput = [...fileInputs()].find(
       (input) => input.accept.includes("image/") && !input.multiple,
     )!;
-    const videoInput = [...fileInputs()].find((input) => input.accept === "video/mp4,video/webm")!;
+    const videoInput = [...fileInputs()].find((input) => input.accept.includes("video/mp4"))!;
     await act(async () => {
       fireEvent.change(coverInput, { target: { files: [imageFile("kapak.png")] } });
       fireEvent.change(videoInput, { target: { files: [new File(["x"], "reel.mp4", { type: "video/mp4" })] } });

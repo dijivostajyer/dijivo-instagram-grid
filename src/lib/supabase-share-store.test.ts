@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ShareSnapshotInput } from "./share";
 import { getShareStorageConfig } from "./share-config";
-import { SupabaseShareStore, type SnapshotRow, type SupabaseShareDriver } from "./supabase-share-store";
+import { SHARE_IMAGE_CONCURRENCY, SupabaseShareStore, type SnapshotRow, type SupabaseShareDriver } from "./supabase-share-store";
 import { SHARE_SNAPSHOT_VERSION } from "./share";
 import { InMemoryShareStore, getShareStore } from "./share-store";
 
@@ -83,13 +83,24 @@ describe("SupabaseShareStore", () => {
     await expect(store.create({ ...input(), cells: [{ ...input().cells[0], imageUrl: `data:image/jpeg;base64,${JPEG}` }] })).resolves.toBeTruthy();
   });
 
-  it("sıralı upload hata sonrası başlatılmamış görsel bırakmaz", async () => {
+  it("upload hatasında başarılı olanlar temizlenir, snapshot yazılmaz, kök hata korunur", async () => {
     const driver = fakeDriver(); let count = 0; let inserted = false;
     driver.upload = async (path) => { count += 1; if (count === 2) throw new Error("upload failed"); driver.uploads.push(path); };
     driver.insert = async () => { inserted = true; };
     const cells = [0, 1, 2].map((position) => ({ ...input().cells[0], id: String(position), position, column: position, imageUrl: `data:image/png;base64,${PNG}` }));
     await expect(new SupabaseShareStore(driver, 30, () => TOKEN, now).create({ ...input(), cells })).rejects.toThrow("upload failed");
-    expect(count).toBe(2); expect(driver.removed).toEqual(driver.uploads); expect(inserted).toBe(false);
+    // Eşzamanlı yüklemede 3 görselin üçü de başlamış olabilir; değişmez: başarılı her yükleme silinir, snapshot yazılmaz.
+    expect(count).toBeLessThanOrEqual(3); expect(driver.removed).toEqual(driver.uploads); expect(inserted).toBe(false);
+  });
+
+  it("hata sonrası eşzamanlılık penceresinin ötesindeki görseller hiç başlamaz (hızlı hata)", async () => {
+    const driver = fakeDriver(); let calls = 0; let inserted = false;
+    driver.upload = async (path) => { calls += 1; const mine = calls; await new Promise((r) => setTimeout(r, 5)); if (mine === 1) throw new Error("upload failed"); driver.uploads.push(path); };
+    driver.insert = async () => { inserted = true; };
+    const cells = Array.from({ length: 30 }, (_, position) => ({ ...input().cells[0], id: String(position), position, row: Math.floor(position / 3), column: position % 3, imageUrl: `data:image/png;base64,${PNG}` }));
+    await expect(new SupabaseShareStore(driver, 30, () => TOKEN, now).create({ ...input(), cells })).rejects.toThrow("upload failed");
+    expect(calls).toBeLessThanOrEqual(SHARE_IMAGE_CONCURRENCY); // sıradakiler başlamadı
+    expect(driver.removed).toEqual(driver.uploads); expect(inserted).toBe(false);
   });
 
   it("reel videosu private share-media bucket'ına yükler; signed video URL ile okur (§9/§13/§22)", async () => {
@@ -137,8 +148,9 @@ describe("SupabaseShareStore", () => {
     ];
     const store = new SupabaseShareStore(driver, 30, () => TOKEN, now);
     await expect(store.create({ brand: { name: "Dijivo", username: "dijivo" }, cells })).rejects.toThrow("video upload failed");
-    // 4 başarılı görsel (2 normal + reel-ok kapak + reel-ok grid görseli) share-images'ten temizlenir.
-    expect(driver.uploads).toHaveLength(4);
+    // En az 4 başarılı görsel (2 normal + reel-ok kapak + reel-ok grid görseli) yüklenir; eşzamanlı yüklemede
+    // reel-fail'in görselleri de başlamış olabilir. Değişmez: yüklenen HER görsel share-images'ten temizlenir.
+    expect(driver.uploads.length).toBeGreaterThanOrEqual(4);
     // reel-ok videosu share-media'dan temizlenir; yarım snapshot bırakılmaz.
     expect(driver.mediaUploads).toHaveLength(1);
     expect(driver.removed).toEqual(driver.uploads);

@@ -1,15 +1,18 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "@/lib/server-supabase-target";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 import { normalizeInstagramProfile, parseInstagramUrl } from "@/lib/instagram/normalize";
 import { createInstagramProvider } from "@/lib/instagram/provider";
-import { BrightDataInstagramProvider, InstagramProviderError } from "@/lib/instagram/brightdata";
+import { InstagramProviderError } from "@/lib/instagram/brightdata";
+import { isAsyncInstagramProvider } from "@/lib/instagram/types";
 
-const MAX_JOB_POLLS = 30;
+// İstemci 2 sn arayla yoklar; Apify Actor başlangıcı dahil ~2 dakikaya kadar beklenir.
+const MAX_JOB_POLLS = 60;
 
 function serverClient() {
-  const url = process.env.SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl()?.trim();
+  const secret = guardedSupabaseSecret()?.trim();
   if (!url || !secret) return null;
   return createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
 }
@@ -56,9 +59,23 @@ export async function POST(request: NextRequest) {
         { status: 503 },
       );
     }
-    if (provider instanceof BrightDataInstagramProvider) {
+    if (isAsyncInstagramProvider(provider)) {
       const client = serverClient();
       if (!client) return NextResponse.json({ error: "Instagram içe aktarma yapılandırılmamış." }, { status: 503 });
+      // Aynı kullanıcı + profil için süren iş varsa yeniden kullanılır: çift tıklama veya
+      // yenileme ikinci FATURALI çalıştırma başlatmaz.
+      const { data: inflight } = await client.from("instagram_import_jobs")
+        .select("id,snapshot_id")
+        .eq("user_id", userId)
+        .eq("username", parsed.username)
+        .eq("status", "preparing")
+        .gt("expires_at", new Date().toISOString())
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (inflight?.id && typeof inflight.snapshot_id === "string" && provider.ownsJobRef(inflight.snapshot_id)) {
+        return NextResponse.json({ ok: true, status: "preparing", jobId: inflight.id }, { status: 202 });
+      }
       const snapshotId = await provider.startProfileImport(parsed.username);
       const { data: job, error: jobError } = await client.from("instagram_import_jobs")
         .insert({ user_id: userId, username: parsed.username, snapshot_id: snapshotId })
@@ -122,7 +139,7 @@ export async function GET(request: NextRequest) {
   }
 
   const provider = createInstagramProvider();
-  if (!(provider instanceof BrightDataInstagramProvider)) return NextResponse.json({ error: "Instagram veri sağlayıcısı yapılandırılmamış." }, { status: 503 });
+  if (!provider || !isAsyncInstagramProvider(provider)) return NextResponse.json({ error: "Instagram veri sağlayıcısı yapılandırılmamış." }, { status: 503 });
   try {
     const state = await provider.getProfileImport(job.snapshot_id, job.username);
     if (state.status === "preparing") {

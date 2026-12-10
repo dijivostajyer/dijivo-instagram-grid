@@ -124,7 +124,7 @@ export default function GridCellView({
           <span className="text-xs text-red-500">Görsel yüklenemedi</span>
         </div>
       ) : null}
-      {/* Hücre oranında (Post 3:4, Reel 2:3) object-cover ile merkezden kırpılır; orijinal dosya değişmez */}
+      {/* Hücre oranında (Post ve Reel 4:5) object-cover ile merkezden kırpılır; orijinal dosya değişmez */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         ref={imgRef}
@@ -169,8 +169,13 @@ export default function GridCellView({
         </span>
       ) : null}
       {post.postType === "carousel" ? (
-        <span className="absolute right-2 top-2 rounded-full bg-black/70 p-1 text-white" title="Carousel">
+        <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 p-1 text-white" title="Carousel">
           <RectangleStackIcon className="size-3" aria-hidden="true" />
+          {(post.extraImageUrls?.length ?? 0) > 0 ? (
+            <span className="pr-0.5 text-[10px] font-medium leading-none" data-testid="carousel-count">
+              {(post.extraImageUrls?.length ?? 0) + 1}
+            </span>
+          ) : null}
         </span>
       ) : null}
     </button>

@@ -1,3 +1,4 @@
+import { guardedSupabaseUrl, guardedSupabaseSecret } from "./server-supabase-target";
 import { createClient } from "@supabase/supabase-js";
 
 import {
@@ -6,6 +7,7 @@ import {
 } from "./calendar-types";
 import {
   CalendarAccessError,
+  CalendarStorageError,
   type CalendarItemInput,
   type CalendarPatch,
 } from "./calendar-store";
@@ -27,8 +29,8 @@ export interface SupabaseCalendarConfig {
 export function getSupabaseCalendarConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): SupabaseCalendarConfig | null {
-  const url = env.SUPABASE_URL?.trim();
-  const secretKey = env.SUPABASE_SECRET_KEY?.trim();
+  const url = guardedSupabaseUrl(env)?.trim();
+  const secretKey = guardedSupabaseSecret(env)?.trim();
   if (!url || !secretKey) return null;
   return { url, secretKey };
 }
@@ -225,8 +227,13 @@ export class SupabaseCalendarStore implements CalendarStoreLike {
   }
 }
 
-function accessError(error: unknown, fallback: string): CalendarAccessError {
+/**
+ * Sürücü hatalarını sınıflar: "bulunamadı" istemci hatasıdır (404); diğer tüm veritabanı hataları depo hatasıdır
+ * (API katmanında genel, ayrıntısız 500). Doğrulama hataları `CalendarAccessError` olarak zaten ayrıca atılır.
+ */
+function accessError(error: unknown, fallback: string): CalendarAccessError | CalendarStorageError {
   const message = error instanceof Error ? error.message : fallback;
-  return new CalendarAccessError(message || fallback);
+  if (message.includes("bulunamadı")) return new CalendarAccessError(message);
+  return new CalendarStorageError(message || fallback);
 }
 

@@ -1,11 +1,19 @@
 import type { Brand, GridResult, PostSource, PostType, Highlight, Story } from "./types";
 import { isValidShareToken } from "./share-token";
+import { MAX_CAROUSEL_IMAGES } from "./carousel";
 import { isHttpUrl, isInstagramPostUrl, isPlayableVideoUrl } from "./reel-media";
 
 export const SHARE_SNAPSHOT_VERSION = 1;
 export const MAX_SHARE_CELLS = 60;
 export const MAX_SHARE_IMAGE_BYTES = 10 * 1024 * 1024;
-export const MAX_SHARE_TOTAL_BYTES = 20 * 1024 * 1024;
+/**
+ * Paylaşımdaki tüm görsellerin toplam sınırı. Görseller artık istek gövdesinde
+ * değil, Storage'dan Storage'a kopyalanır (tek tek, bellekte yalnız bir dosya);
+ * bu yüzden eski 20 MB gövde sınırına bağlı değildir.
+ */
+export const MAX_SHARE_TOTAL_BYTES = 250 * 1024 * 1024;
+/** `/api/shares` JSON gövdesi (referanslar + küçük data URL'ler) için üst sınır. */
+export const MAX_SHARE_REQUEST_BYTES = 40 * 1024 * 1024;
 /** Phase 2 (§5/§9): reel video boyut sınırı (dosya başına). */
 export const MAX_SHARE_VIDEO_BYTES = 100 * 1024 * 1024;
 /** Phase 2 (§5/§9): paylaşım başına toplam video sınırı. */
@@ -42,6 +50,8 @@ export interface ShareGridCell {
   coverImageUrl?: string;
   /** Oynatıcı kullanılamazsa açılacak özgün Reel permalink'i. */
   externalUrl?: string;
+  /** Carousel ek fotoğrafları (imageUrl'den sonra, sıralı); eski paylaşımlarda yok. */
+  extraImageUrls?: string[];
 }
 
 /** Paylaşılan aylık planın Story'si (9:16). Medya taşınabilir URL olmalı. */
@@ -161,6 +171,7 @@ function isShareGridCell(value: unknown, allowWorkspaceMedia: boolean): value is
     (value.videoUrl === undefined || (typeof value.videoUrl === "string" && isShareableVideoUrl(value.videoUrl, allowWorkspaceMedia))) &&
     (value.coverImageUrl === undefined || (typeof value.coverImageUrl === "string" && isShareableImageUrl(value.coverImageUrl, allowWorkspaceMedia)))
     && (value.externalUrl === undefined || (typeof value.externalUrl === "string" && isHttpUrl(value.externalUrl)))
+    && (value.extraImageUrls === undefined || (Array.isArray(value.extraImageUrls) && value.extraImageUrls.length < MAX_CAROUSEL_IMAGES && value.extraImageUrls.every((url) => typeof url === "string" && isShareableImageUrl(url, allowWorkspaceMedia))))
   );
 }
 
@@ -258,6 +269,7 @@ export function describeInvalidShareInput(value: unknown): string {
     if (typeof cell.pinned !== "boolean") return `cells[${index}].pinned boolean değil`;
     for (const field of ["alt", "caption", "videoUrl", "coverImageUrl", "externalUrl"] as const) if (!isOptionalString(cell[field])) return `cells[${index}].${field} string|undefined değil`;
     if (cell.mediaType !== undefined && cell.mediaType !== "image" && cell.mediaType !== "video") return `cells[${index}].mediaType geçersiz`;
+    if (cell.extraImageUrls !== undefined && (!Array.isArray(cell.extraImageUrls) || cell.extraImageUrls.some((url) => typeof url !== "string"))) return `cells[${index}].extraImageUrls string[]|undefined değil`;
   }
   return "görsel/video URL şeması veya highlight alanı geçersiz";
 }
@@ -364,6 +376,7 @@ export function shareInputFromGrid(
       videoUrl,
       coverImageUrl: typeof cell.post.coverImageUrl === "string" ? cell.post.coverImageUrl : undefined,
       externalUrl: fallbackUrl,
+      ...(cell.post.postType === "carousel" && cell.post.extraImageUrls?.length ? { extraImageUrls: cell.post.extraImageUrls.slice(0, MAX_CAROUSEL_IMAGES - 1) } : {}),
     };
     }),
   };

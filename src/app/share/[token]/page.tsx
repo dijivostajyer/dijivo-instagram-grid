@@ -2,6 +2,7 @@ import ShareGridClient from "@/components/ShareGridClient";
 import type { ShareSnapshot } from "@/lib/share";
 import { latestFeedbackByTarget, toPublicFeedback, type PublicFeedbackRecord } from "@/lib/share-feedback";
 import { getShareFeedbackStore } from "@/lib/share-feedback-store";
+import { safeErrorMessage } from "@/lib/log-redaction";
 import { isValidShareToken } from "@/lib/share-token";
 import { getShareStore } from "@/lib/share-store";
 import type { GridResult, Story } from "@/lib/types";
@@ -12,7 +13,7 @@ async function initialFeedback(token: string): Promise<PublicFeedbackRecord[]> {
     const records = await getShareFeedbackStore().list(token);
     return [...latestFeedbackByTarget(records).values()].map(toPublicFeedback);
   } catch (error) {
-    console.error("[share-feedback]", { step: "initial_list", error: error instanceof Error ? error.message : "bilinmeyen hata" });
+    console.error("[share-feedback]", { step: "initial_list", error: safeErrorMessage(error) });
     return [];
   }
 }
@@ -58,8 +59,7 @@ export default async function SharePage({
   } catch (error) {
     const step = "get_snapshot";
     const errorName = error instanceof Error ? error.name : "UnknownError";
-    const errorMessage = error instanceof Error ? error.message : "Bilinmeyen hata";
-    console.error("[share-api]", { step, errorName, error: errorMessage });
+    console.error("[share-api]", { step, errorName, error: safeErrorMessage(error, "Bilinmeyen hata") });
     return <UnavailableShare />;
   }
 }
@@ -80,6 +80,7 @@ function gridResultFromSnapshot(
     videoUrl?: string;
     coverImageUrl?: string;
     externalUrl?: string;
+    extraImageUrls?: string[];
   }>,
 ): GridResult {
   const ordered = [...cells].sort((a, b) => a.position - b.position);
@@ -104,6 +105,7 @@ function gridResultFromSnapshot(
               videoUrl: cell.videoUrl,
               coverImageUrl: cell.coverImageUrl,
               externalUrl: cell.externalUrl,
+              extraImageUrls: cell.extraImageUrls,
             }
           : {
               id: cell.id,
@@ -117,6 +119,7 @@ function gridResultFromSnapshot(
               videoUrl: cell.videoUrl,
               coverImageUrl: cell.coverImageUrl,
               externalUrl: cell.externalUrl,
+              extraImageUrls: cell.extraImageUrls,
             },
     })),
     rowCount: Math.ceil(ordered.length / 3),

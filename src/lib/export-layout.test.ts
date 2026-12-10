@@ -6,6 +6,7 @@ import {
   A4_H,
   A4_W,
   buildJpgBytes,
+  calculateJpgLayout,
   buildPdfBytes,
   calculateCoverCrop,
   calculateExportCellRects,
@@ -62,12 +63,12 @@ describe("calculateExportLayout", () => {
 });
 
 describe("calculateExportCellRects", () => {
-  it("Post 3:4, Reel 2:3", () => {
+  it("Post, Reel ve Carousel hepsi 4:5", () => {
     const cells = cellsOf(["post", "reel", "carousel"]);
     const rects = calculateExportCellRects(cells, calculateExportLayout(cells));
-    expect(rects[0].height / rects[0].width).toBeCloseTo(4 / 3, 10);
-    expect(rects[1].height / rects[1].width).toBeCloseTo(3 / 2, 10);
-    expect(rects[2].height / rects[2].width).toBeCloseTo(4 / 3, 10);
+    expect(rects[0].height / rects[0].width).toBeCloseTo(5 / 4, 10);
+    expect(rects[1].height / rects[1].width).toBeCloseTo(5 / 4, 10);
+    expect(rects[2].height / rects[2].width).toBeCloseTo(5 / 4, 10);
     expect(rects.map((rect) => rect.reel)).toEqual([false, true, false]);
   });
 
@@ -76,7 +77,7 @@ describe("calculateExportCellRects", () => {
     const layout = calculateExportLayout(cells);
     const rects = calculateExportCellRects(cells, layout);
     expect(new Set(rects.slice(0, 3).map((rect) => rect.y))).toEqual(new Set([GRID_TOP]));
-    const reelRowHeight = layout.cellWidth * 1.5;
+    const reelRowHeight = layout.cellWidth * (5 / 4);
     expect(rects[3].y).toBeCloseTo(GRID_TOP + reelRowHeight + GRID_LEADING, 10);
     expect(new Set(rects.slice(3).map((rect) => rect.y)).size).toBe(1);
     // Kolon x'leri her satırda aynı (masonry yok).
@@ -85,7 +86,7 @@ describe("calculateExportCellRects", () => {
 });
 
 describe("calculateCoverCrop", () => {
-  it("yatay görsel 3:4 hücreye yanlardan merkezden kırpılır", () => {
+  it("yatay görsel 4:5 hücreye yanlardan merkezden kırpılır", () => {
     const crop = calculateCoverCrop(image(1200, 800), 300, 400);
     expect(crop.srcH).toBe(800);
     expect(crop.srcW).toBeCloseTo(600, 10);
@@ -136,9 +137,9 @@ describe("renderExportPage", () => {
     const media = calls.filter((call) => call.name === "drawImage" && call.args.length === 9);
     expect(media).toHaveLength(3);
     const ratios = media.map((call) => (call.args[8] as number) / (call.args[7] as number));
-    expect(ratios[0]).toBeCloseTo(4 / 3, 10);
-    expect(ratios[1]).toBeCloseTo(3 / 2, 10);
-    expect(ratios[2]).toBeCloseTo(4 / 3, 10);
+    expect(ratios[0]).toBeCloseTo(5 / 4, 10);
+    expect(ratios[1]).toBeCloseTo(5 / 4, 10);
+    expect(ratios[2]).toBeCloseTo(5 / 4, 10);
 
     // Rozet: Reel hücresinin sağ üst köşesinde tek daire (avatar daire'si hariç).
     const reelRect = calculateExportCellRects(cells, layout)[1];
@@ -168,7 +169,7 @@ describe("PDF / JPG üretimi", () => {
     expect(height).toBeCloseTo(A4_H, 2);
   });
 
-  it("JPG: sayfalar alt alta, 300 DPI, JPEG binary", async () => {
+  it("JPG: tek parça (sayfa bölünmesiz), 300 DPI genişlik, JPEG binary", async () => {
     const createElement = document.createElement.bind(document);
     let canvas: HTMLCanvasElement | null = null;
     vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
@@ -180,6 +181,20 @@ describe("PDF / JPG üretimi", () => {
     expect(Array.from(bytes.slice(0, 3))).toEqual([0xff, 0xd8, 0xff]);
     expect(blobTypes).toEqual(["image/jpeg"]);
     expect(canvas!.width).toBe(Math.round(A4_W * EXPORT_SCALE));
-    expect(canvas!.height).toBe(Math.round(A4_H * EXPORT_SCALE * 2));
+    const jpg = calculateJpgLayout(mixed, brand, { includeProfile: true });
+    expect(canvas!.height).toBe(Math.round(jpg.height * EXPORT_SCALE));
+    // 10 hücre / 3 kolon = 4 satır; profil başlığı tek sefer (tek avatar dairesi).
+    expect(jpg.rects).toHaveLength(10);
+    expect(calls.filter((call) => call.name === "arc" && (call.args[2] as number) === 42)).toHaveLength(1);
+  });
+
+  it("JPG (sadece gönderiler): profil çizimi yok, başlık metni yok", async () => {
+    calls.length = 0;
+    const bytes = await buildJpgBytes(brand, { cells: mixed, pinnedCount: 0 } as never, images, { includeProfile: false });
+    expect(Array.from(bytes.slice(0, 3))).toEqual([0xff, 0xd8, 0xff]);
+    const texts = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(texts).not.toContain("Dijivo Demo");
+    expect(texts).not.toContain("@dijivo");
+    expect(calls.filter((call) => call.name === "arc" && (call.args[2] as number) === 42)).toHaveLength(0);
   });
 });
